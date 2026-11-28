@@ -295,6 +295,22 @@ Check 'T2.9f coverage row' ($script:src -match [regex]::Escape("'Attack chains")
 Check 'T2.9g nav anchor chains' ($script:src -match [regex]::Escape("<a name='chains'>"))
 Check 'T2.9h desc map entry' ($script:src -match "'attack_chains'\s*=\s*'")
 
+# T2.10 seed gate: only high/medium/critical hunt findings seed chains, and the
+# Entity-fallback never mints account entities from time-window or artifact labels
+$Csv = @{
+    'hunt_findings' = @(
+        [pscustomobject]@{ Found = "$T 03:10:00"; Rule = 'Off-hours execution burst'; Severity = 'low'; Entity = '00:00-00:59 UTC'; Attck = ''; Evidence = 'burst'; EvidenceTime = "$T 03:10:00"; JAccount = ''; JLogonId = ''; JProcess = ''; JIp = '' }
+        [pscustomobject]@{ Found = "$T 03:11:00"; Rule = 'Typed command'; Severity = 'info'; Entity = 'runmru'; Attck = ''; Evidence = 'typed'; EvidenceTime = "$T 03:11:00"; JAccount = ''; JLogonId = ''; JProcess = ''; JIp = '' }
+        [pscustomobject]@{ Found = "$T 03:12:00"; Rule = 'Typed command'; Severity = 'info'; Entity = 'runmru'; Attck = ''; Evidence = 'typed 2'; EvidenceTime = "$T 03:12:00"; JAccount = ''; JLogonId = ''; JProcess = ''; JIp = '' }
+        [pscustomobject]@{ Found = "$T 10:00:00"; Rule = 'R62 wrong parent'; Severity = 'medium'; Entity = 'jsmith'; Attck = 'T1036.005'; Evidence = 'parent'; EvidenceTime = "$T 10:00:00"; JAccount = ''; JLogonId = ''; JProcess = ''; JIp = '' }
+    )
+    'security_auth_events' = @([pscustomobject]@{ Time = "$T 10:00:00"; EventId = '4624'; Account = 'jsmith'; LogonId = '0x7777'; SourceIp = '10.5.5.5'; LogonType = '2' })
+}
+Invoke-Chains $Csv
+$chainEnts = @($script:saved['attack_chains'] | ForEach-Object { "$($_.Entity)" } | Select-Object -Unique)
+Check 'T2.10a low/info hunt findings never seed chains' (@($chainEnts | Where-Object { $_ -match '^(00:00-00:59 UTC|runmru)$' }).Count -eq 0)
+Check 'T2.10b medium finding with account-shaped Entity still seeds' ($chainEnts -contains 'jsmith')
+
 Write-Host '== S6 ATT&CK tactic strip ==' -ForegroundColor Cyan
 $hasTacMap = $true
 try { . ([ScriptBlock]::Create((Get-Fn 'Get-AttackTacticMap'))) } catch { $hasTacMap = $false }

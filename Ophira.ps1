@@ -1,5 +1,5 @@
 <#
-Ophira v6.9  -  Windows Endpoint Triage Toolkit
+Ophira v7.0  -  Windows Endpoint Triage Toolkit
 READ-ONLY by design: never modifies the system, only reads and copies data
 into its own output folder. Intended to be handed to a system owner or run
 by a responder during early triage / threat hunting.
@@ -391,7 +391,7 @@ param(
     [switch]$ShareZip
 )
 
-$ScriptVersion = "6.9"
+$ScriptVersion = "7.0"
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 
@@ -8201,7 +8201,7 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
     # ---------- v7.0 attack-chain cards: one timeline per correlated entity ----------
     $null = $sb.AppendLine("<a name='chains'></a><h2>Attack chains</h2>")
     if ($attackChains.Count -gt 0) {
-        $acGroups = @($attackChains | Group-Object ChainId | Sort-Object { [int](Get-SafeNumber $_.Group[0].Score 0) }, { $_.Count } -Descending)
+        $acGroups = @($attackChains | Group-Object ChainId | Sort-Object { ConvertTo-SafeInt "$($_.Group[0].Score)" 0 }, { $_.Count } -Descending)
         Add-CapNote $acGroups.Count 12 'attack_chains' 'Chain cards'
         $null = $sb.AppendLine("<div class='meta'>Multiple flagged findings stitched into one entity timeline (account or host): seeds are hunt-rule hits, Sigma detections and t-corr candidates; steps join by account, logon-session ID, source IP, process name and USB serial, ordered credential -> logon -> execution -> network -> lateral -> persistence. <b>Score</b> 3 = high seed or 3+ distinct sources. Cap: 12 cards shown - full timeline: <span style='font-family:Consolas,monospace'>csv\$(Get-CaseCsvPath 'attack_chains')</span>.</div>")
         foreach ($acg in ($acGroups | Select-Object -First 12)) {
@@ -11756,6 +11756,10 @@ function New-AttackChains {
 
     # ---- seeds ----
     foreach ($h in @(Import-CaseCsv 'hunt_findings')) {
+        # T2.10 seed gate: only flagged-severity findings seed a chain - low/info rows are
+        # context (hour buckets, artifact summaries like runmru/typedpath) and would mint
+        # phantom entities out of their label-shaped Entity values
+        if (@('high', 'medium', 'critical') -notcontains "$($h.Severity)") { continue }
         $et = Get-InvariantDate "$($h.EvidenceTime)"
         if ($et -eq [datetime]::MinValue) { $et = Get-InvariantDate "$($h.Found)" }
         $tstr = & $fmtT $et
