@@ -313,5 +313,49 @@ Check 'T3.2c zero-hit hides the strip' ($script:src -match '\$techChips\.Count -
 Check 'T3.2d hunt findings feed the strip' ($script:src -match '\$hr\.Attck')
 Check 'T3.2e chains feed the strip' ($script:src -match '\$ac\.TechniquePath')
 
+Write-Host '== S3 delta extensions ==' -ForegroundColor Cyan
+$hasDelta = $true
+try { . ([ScriptBlock]::Create((Get-Fn 'Invoke-DeltaCompare'))) } catch { $hasDelta = $false }
+if (-not $hasDelta) { Check 'T4.0 Invoke-DeltaCompare exists' $false } else {
+    $base = Join-Path $env:TEMP "ophira_v71_base_$PID"
+    $baseCsv = Join-Path $base 'csv'
+    New-Item -ItemType Directory -Path $baseCsv -Force | Out-Null
+    $authCsv = "$baseCsv\security_auth_events.csv"
+    "Time,EventId,Account,LogonId,SourceIp,LogonType`n$T 08:00:00,4624,jsmith,0x1111,10.9.9.9,2`n$T 08:05:00,4624,jsmith,0x2222,10.9.9.9,2" | Set-Content -LiteralPath $authCsv -Encoding UTF8
+    "Serial,FriendlyName,LastWrite`nSN-OLD,Old Key,$T 07:00:00" | Set-Content -LiteralPath "$baseCsv\usb_devices.csv" -Encoding UTF8
+    "AMServiceEnabled,AntispywareEnabled,RealTimeProtection,BehaviorMonitor,TamperProtection`nTrue,True,True,True,True" | Set-Content -LiteralPath "$baseCsv\defender_status.csv" -Encoding UTF8
+    "{`"StartedUTC`": `"$T 07:00:00`"}" | Set-Content -LiteralPath (Join-Path $base 'case.json') -Encoding UTF8
+
+    $script:caseCsv = @{
+        'security_auth_events' = @(
+            [pscustomobject]@{ Time = "$T 09:00:00"; EventId = '4624'; Account = 'jsmith'; LogonId = '0x3333'; SourceIp = '10.9.9.9'; LogonType = '2' }
+            [pscustomobject]@{ Time = "$T 09:01:00"; EventId = '4624'; Account = 'jsmith'; LogonId = '0x4444'; SourceIp = '99.1.2.3'; LogonType = '10' }
+            [pscustomobject]@{ Time = "$T 09:02:00"; EventId = '4624'; Account = 'newadmin'; LogonId = '0x5555'; SourceIp = '99.1.2.3'; LogonType = '2' }
+        )
+        'usb_devices' = @(
+            [pscustomobject]@{ Serial = 'SN-OLD'; FriendlyName = 'Old Key'; LastWrite = "$T 07:00:00" }
+            [pscustomobject]@{ Serial = 'SN-NEW'; FriendlyName = 'New Disk'; LastWrite = "$T 09:00:00" }
+            [pscustomobject]@{ Serial = ''; FriendlyName = 'Serialless'; LastWrite = "$T 09:01:00" }
+        )
+        'defender_status' = @([pscustomobject]@{ AMServiceEnabled = 'True'; AntispywareEnabled = 'True'; RealTimeProtection = 'False'; BehaviorMonitor = 'True'; TamperProtection = 'True' })
+    }
+    $script:saved = @{}
+    Invoke-DeltaCompare -Path $base
+    $dn = @($script:saved['delta_new'])
+    $acctNew = @($dn | Where-Object { "$($_.Type)" -eq 'NewAccountSourceIp' })
+    Check 'T4.1 new account+source-IP pair -> one delta row per pair' ($acctNew.Count -eq 2 -and @($acctNew | Where-Object { "$($_.Item)" -eq 'jsmith' -and "$($_.Detail)" -match '99\.1\.2\.3' }).Count -eq 1)
+    $usbNew = @($dn | Where-Object { "$($_.Type)" -eq 'NewUsbDevice' })
+    Check 'T4.2 new USB serial -> delta row, serial-less skipped' ($usbNew.Count -eq 1 -and "$($usbNew[0].Item)" -eq 'SN-NEW' -and "$($usbNew[0].Detail)" -match 'New Disk')
+    $defNew = @($dn | Where-Object { "$($_.Type)" -eq 'DefenderWeakened' })
+    Check 'T4.3 RealTimeProtection flip -> DefenderWeakened delta row' ($defNew.Count -eq 1 -and "$($defNew[0].Detail)" -match 'RealTimeProtection')
+    Check 'T4.4 known rows stay silent (jsmith/10.9.9.9 + SN-OLD absent)' (@($dn | Where-Object { "$($_.Type)" -eq 'NewAccountSourceIp' -and "$($_.Detail)" -match '10\.9\.9\.9' }).Count -eq 0 -and (@($dn | Where-Object { "$($_.Type)" -eq 'NewUsbDevice' -and "$($_.Item)" -eq 'SN-OLD' }).Count -eq 0))
+
+    $script:caseCsv = @{}
+    $script:saved = @{}
+    Invoke-DeltaCompare -Path 'E:\definitely_missing_dir_v71'
+    Check 'T4.5 missing baseline -> honest skip, no crash, no rows' ($script:saved.ContainsKey('delta_new') -eq $false)
+}
+Check 'T4.6 delta wiring: auth/usb/defender sources in Invoke-DeltaCompare' ($script:src -match "'security_auth_events'" -and $script:src -match "'usb_devices'" -and $script:src -match "'defender_status'")
+
 Write-Host ''
 if ($script:fail -gt 0) { Write-Host "test_v71: $($script:fail) FAILURE(S)" -ForegroundColor Red; exit 1 } else { Write-Host 'test_v71: ALL PASS' -ForegroundColor Green }

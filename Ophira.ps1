@@ -13851,6 +13851,32 @@ function Invoke-DeltaCompare {
     foreach ($r in (Import-CaseCsv 'autoruns_runkeys')) {
         if (-not $prevAuto.ContainsKey("$($r.Name)=$($r.Value)")) { $new += [pscustomobject]@{ Type = 'NewAutorun'; Item = $r.Name; Detail = "$($r.Value)" } }
     }
+    # v7.0 S3: account+source-IP pairs, USB serials, Defender weakening - the deltas an
+    # investigator actually asks first when comparing two collections
+    $prevAuth = @{}
+    foreach ($r in (& $prevCsv 'security_auth_events.csv')) { $prevAuth["$($r.Account)|$($r.SourceIp)"] = $true }
+    $seenAuth = @{}
+    foreach ($r in (Import-CaseCsv 'security_auth_events')) {
+        if ("$($r.EventId)" -ne '4624') { continue }
+        $ak = "$($r.Account)|$($r.SourceIp)"
+        if (-not "$ak".Trim('|') -or $seenAuth.ContainsKey($ak)) { continue }
+        $seenAuth[$ak] = $true
+        if (-not $prevAuth.ContainsKey($ak)) { $new += [pscustomobject]@{ Type = 'NewAccountSourceIp'; Item = "$($r.Account)"; Detail = "sign-in from $($r.SourceIp) (type $($r.LogonType))" } }
+    }
+    $prevUsb = @{}
+    foreach ($r in (& $prevCsv 'usb_devices.csv')) { $prevUsb["$($r.Serial)"] = $true }
+    foreach ($r in (Import-CaseCsv 'usb_devices')) {
+        if (-not "$($r.Serial)") { continue }
+        if (-not $prevUsb.ContainsKey("$($r.Serial)")) { $new += [pscustomobject]@{ Type = 'NewUsbDevice'; Item = "$($r.Serial)"; Detail = "$($r.FriendlyName) (first seen $($r.LastWrite))" } }
+    }
+    $prevDef = @(& $prevCsv 'defender_status.csv')
+    $curDef = @(Import-CaseCsv 'defender_status')
+    if ($prevDef.Count -gt 0 -and $curDef.Count -gt 0) {
+        foreach ($f in @('RealTimeProtection', 'BehaviorMonitor', 'AMServiceEnabled', 'TamperProtection')) {
+            $was = "$($prevDef[0].PSObject.Properties[$f].Value)"; $now = "$($curDef[0].PSObject.Properties[$f].Value)"
+            if ("$was".ToLower() -eq 'true' -and "$now".ToLower() -ne 'true') { $new += [pscustomobject]@{ Type = 'DefenderWeakened'; Item = $f; Detail = "$f was enabled in the baseline, now: $now" } }
+        }
+    }
     if ($prevCutoff) {
         foreach ($r in (Import-CaseCsv 'hayabusa_timeline')) {
             if ("$($r.Level)" -match 'crit|^high$') {
