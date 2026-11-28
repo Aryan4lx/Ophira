@@ -11603,8 +11603,11 @@ function New-HuntFindings {
     # Findings feed the report, entity correlation and (R1-R4) the verdict.
     $out = New-Object System.Collections.Generic.List[object]
     $find = {
-        param([string]$rule, [string]$sev, [string]$entity, [string]$evidence, [string]$attack)
-        $null = $out.Add([pscustomobject]@{ Found = (Get-Date).ToUniversalTime().ToString('o'); Rule = $rule; Severity = $sev; Entity = $entity; Attck = $attack; Evidence = $evidence })
+        # v7.0: optional structured join keys - attack chains (S2) group steps by account/
+        # process/IP/time. Positional 5-arg calls stay unchanged; keys are passed only where
+        # the rule already has the value in scope. Cap-path rebuild must carry them too.
+        param([string]$rule, [string]$sev, [string]$entity, [string]$evidence, [string]$attack, [string]$etime = '', [string]$jacct = '', [string]$jlogonid = '', [string]$jproc = '', [string]$jip = '')
+        $null = $out.Add([pscustomobject]@{ Found = (Get-Date).ToUniversalTime().ToString('o'); Rule = $rule; Severity = $sev; Entity = $entity; Attck = $attack; Evidence = $evidence; EvidenceTime = $etime; JAccount = $jacct; JLogonId = $jlogonid; JProcess = $jproc; JIp = $jip })
     }
 
     # v2.79 trace: one line per rule - inputs in / findings out - plus the gate decision on
@@ -12906,7 +12909,7 @@ function New-HuntFindings {
             $r62Key = "$childLeaf|$parentLeaf"
             if ($r62Seen.ContainsKey($r62Key)) { continue }
             $r62Seen[$r62Key] = $true
-            & $find 'System process with wrong parent (genealogy violation)' 'medium' $childLeaf "'$childLeaf' spawned by '$parent' - parent outside System32 and not a known product filter (masquerade or injection-spawn)" 'T1036.005'
+            & $find 'System process with wrong parent (genealogy violation)' 'medium' $childLeaf "'$childLeaf' spawned by '$parent' - parent outside System32 and not a known product filter (masquerade or injection-spawn)" 'T1036.005' -etime "$($r62.Time)" -jproc $childLeaf
         }
     }
     & $trace 'R62' 'system process wrong parent' "security_proc_events + sysmon_proc_create scanned -> $($r62Seen.Count) distinct violation(s)"
@@ -13044,7 +13047,7 @@ function New-HuntFindings {
         if (-not $r67tn -or $r67Seen.ContainsKey($r67tn)) { continue }
         $r67Seen[$r67tn] = $true
         $r67ev = if ($r67cmd.Length -gt 160) { $r67cmd.Substring(0, 160) } else { $r67cmd }
-        & $find 'Scheduled task with suspicious action' 'medium' $r67tn "task installed/updated ($r67why, by $($r67.Account)): $r67ev" 'T1053.005'
+        & $find 'Scheduled task with suspicious action' 'medium' $r67tn "task installed/updated ($r67why, by $($r67.Account)): $r67ev" 'T1053.005' -etime "$($r67.Time)" -jacct "$($r67.Account)" -jproc $r67first
     }
     & $trace 'R67' 'scheduled task suspicious action' "security_task_install: $($r67Seen.Count) task(s) flagged"
     # ---------- R68 (v6.5): 7045 service install with suspicious binary ----------
@@ -13068,8 +13071,8 @@ function New-HuntFindings {
         if (-not $r68sn -or $r68Seen.ContainsKey($r68sn)) { continue }
         $r68Seen[$r68sn] = $true
         # literal rule names: the test harness extracts & $find literals for its high-rule pins
-        if ($r68kind -eq 'LOLBin') { & $find 'LOLBin service binary (7045)' 'high' $r68sn "new service '$r68sn' ($($r68.Type)): $r68bin" 'T1543.003' }
-        else { & $find 'Service binary from user-writable path (7045)' 'medium' $r68sn "new service '$r68sn' ($($r68.Type)): $r68bin" 'T1543.003' }
+        if ($r68kind -eq 'LOLBin') { & $find 'LOLBin service binary (7045)' 'high' $r68sn "new service '$r68sn' ($($r68.Type)): $r68bin" 'T1543.003' -etime "$($r68.Time)" -jproc $r68leaf }
+        else { & $find 'Service binary from user-writable path (7045)' 'medium' $r68sn "new service '$r68sn' ($($r68.Type)): $r68bin" 'T1543.003' -etime "$($r68.Time)" -jproc $r68leaf }
     }
     & $trace 'R68' 'service install suspicious binary' "system_new_services: $($r68Seen.Count) service(s) flagged"
     # ---------- R69 (v6.5): Run-key autostart with LOLBin command + tell ----------
@@ -13116,7 +13119,10 @@ function New-HuntFindings {
                 if ($r70Seen.ContainsKey($r70key)) { continue }
                 $r70Seen[$r70key] = $true
                 $r70ev = if ($r70cmd.Length -gt 160) { $r70cmd.Substring(0, 160) } else { $r70cmd }
-                & $find $r70p.Name $r70p.Sev $r70src "$($r70p.Why) - $r70ev" $r70p.Attck
+                $r70proc = ''
+                if ("$($r70c.NewProcess)") { try { $r70proc = Split-Path "$($r70c.NewProcess)" -Leaf } catch { } }
+                elseif ("$($r70c.Image)") { try { $r70proc = Split-Path "$($r70c.Image)" -Leaf } catch { } }
+                & $find $r70p.Name $r70p.Sev $r70src "$($r70p.Why) - $r70ev" $r70p.Attck -etime "$($r70c.Time)" -jproc "$r70proc"
                 break
             }
         }
@@ -13271,7 +13277,7 @@ function New-HuntFindings {
         }
         if ($null -eq $r75best) { continue }
         $r75N++
-        & $find 'Kerberos ticket issued after non-standard process connection' 'medium' $r75img.ToLower() "$r75img ($r75sip -> $($r75net.DestIp):$r75port) at $($r75net.Time), then EID $($r75best.K.Eid) ticket for $($r75best.K.Acct) from the same IP +$([Math]::Round($r75best.Min, 1)) min - relay/forge lateral candidate" 'T1558'
+        & $find 'Kerberos ticket issued after non-standard process connection' 'medium' $r75img.ToLower() "$r75img ($r75sip -> $($r75net.DestIp):$r75port) at $($r75net.Time), then EID $($r75best.K.Eid) ticket for $($r75best.K.Acct) from the same IP +$([Math]::Round($r75best.Min, 1)) min - relay/forge lateral candidate" 'T1558' -etime "$($r75net.Time)" -jacct "$($r75best.K.Acct)" -jproc "$($r75img.ToLower())" -jip $r75sip
     }
     & $trace 'R75' 'kerberos port-88 join' "sysmon_network x security_kerberos -> $r75N join(s)"
 
@@ -13315,7 +13321,7 @@ function New-HuntFindings {
         if ($rCap[$capKey] -gt 15) {
             $capParts = $capKey.Split('|')
             $proto = @($out.ToArray() | Where-Object { "$($_.Rule)" -eq $capParts[0] -and "$($_.Severity)" -eq $capParts[1] } | Select-Object -First 1)[0]
-            $capped.Add([pscustomobject]@{ Found = $proto.Found; Rule = $proto.Rule; Severity = 'info'; Entity = "+ $($rCap[$capKey] - 15) more"; Attck = $proto.Attck; Evidence = 'same finding repeated - full list in csv\hunt_findings.csv' })
+            $capped.Add([pscustomobject]@{ Found = $proto.Found; Rule = $proto.Rule; Severity = 'info'; Entity = "+ $($rCap[$capKey] - 15) more"; Attck = $proto.Attck; Evidence = 'same finding repeated - full list in csv\hunt_findings.csv'; EvidenceTime = $proto.EvidenceTime; JAccount = $proto.JAccount; JLogonId = $proto.JLogonId; JProcess = $proto.JProcess; JIp = $proto.JIp })
         }
     }
     $out = $capped
