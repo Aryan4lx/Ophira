@@ -104,7 +104,7 @@ Invoke-ShareMode -CasePath $caseD
 Check 'T7 README no-verdict honest' ((Get-Content (Join-Path $script:kitRoot 'share\OPHIRA_HOSTW_4\SHARE-README.txt') -Raw) -match 'not generated')
 
 # --- structural pins ---
-Check 'wire: ValidateSet has Share' ($src.Contains("'SeedIocs', 'Share', 'Help'"))
+Check 'wire: ValidateSet has Share' ($src.Contains("'SeedIocs', 'Share', 'Delta', 'Help'"))
 Check 'wire: dispatch arm' ($src.Contains('Invoke-ShareMode -CasePath $ParsePath -OutDir $SharePath'))
 Check 'wire: ShareZip param' ($src.Contains('[switch]$ShareZip'))
 Check 'wire: menu key S' ($src.Contains('^(?i)s$'))

@@ -416,7 +416,25 @@ if (-not $hasExport) { Check 'T5.0 New-ExportPack exists' $false } else {
     $empty = New-ExportPack
     Check 'T5.10 empty supertimeline -> no crash, empty pack' (@($empty.L2t).Count -eq 0)
 }
-Check 'T5.11 wiring: regen step + case-root export names + report link' ($script:src -match "'export pack'" -and $script:src -match 'l2t_timeline\.csv' -and $script:src -match 'ioc_package\.csv' -and $script:src -match 'l2t_timeline\.csv.*Timeline Explorer|log2timeline-format')
+Check 'T5.11 wiring: regen step + case-root export names + report link' ($script:src -match "'export pack'" -and $script:src -match 'l2t_timeline\.csv' -and $script:src -match 'ioc_package\.csv' -and $script:src -match '(l2t_timeline\.csv.*Timeline Explorer|log2timeline-format)')
+
+Write-Host '== T6 -Mode Delta (analyst compare) ==' -ForegroundColor Cyan
+Check 'T6.1 Delta in the Mode ValidateSet' ($script:src -match "'Share', 'Delta', 'Help'|'SeedIocs', 'Share', 'Delta', 'Help'")
+Check 'T6.2 dispatch case wires Invoke-DeltaMode' ($script:src -match "'Delta' \{ Invoke-DeltaMode")
+$hasDeltaMode = $true
+try { . ([ScriptBlock]::Create((Get-Fn 'Invoke-DeltaMode'))) } catch { $hasDeltaMode = $false }
+if (-not $hasDeltaMode) { Check 'T6.0 Invoke-DeltaMode exists' $false } else {
+    $script:deltaCalls = @()
+    function Open-CaseSession { param([string]$Path) $null = $Path; $script:CaseDir = (Join-Path $env:TEMP "ophira_v71_dc_$PID"); return [pscustomobject]@{ Computer = 'DESKTOP-EX01'; StartedUTC = "$T 08:00:00"; Tool = 'test' } }
+    function Invoke-DeltaCompare { param([string]$Path) $script:deltaCalls += $Path; return $true }
+    function Get-CaseCsvPath { param([string]$Name) return "$Name.csv" }
+    $base = Join-Path $env:TEMP "ophira_v71_base_$PID"
+    $null = New-Item -ItemType Directory -Path $base -Force
+    $ok = Invoke-DeltaMode -Path 'new-case' -Baseline $base
+    Check 'T6.3 baseline passed through to the delta engine' ($ok -eq $true -and $script:deltaCalls.Count -eq 1 -and $script:deltaCalls[0] -eq $base)
+    $miss = Invoke-DeltaMode -Path 'new-case' -Baseline 'E:\definitely_missing_v71'
+    Check 'T6.4 missing baseline -> honest fail, engine not called' ($miss -eq $false -and $script:deltaCalls.Count -eq 1)
+}
 
 Write-Host ''
 if ($script:fail -gt 0) { Write-Host "test_v71: $($script:fail) FAILURE(S)" -ForegroundColor Red; exit 1 } else { Write-Host 'test_v71: ALL PASS' -ForegroundColor Green }

@@ -344,7 +344,7 @@ by a responder during early triage / threat hunting.
 
 [CmdletBinding()]
 param(
-    [ValidateSet('Collect', 'Deploy', 'Analyze', 'Setup', 'Links', 'UpdateRules', 'Tune', 'Parse', 'Process', 'Timeline', 'Canary', 'Focus', 'Watch', 'SeedIocs', 'Share', 'Help')]
+    [ValidateSet('Collect', 'Deploy', 'Analyze', 'Setup', 'Links', 'UpdateRules', 'Tune', 'Parse', 'Process', 'Timeline', 'Canary', 'Focus', 'Watch', 'SeedIocs', 'Share', 'Delta', 'Help')]
     [string]$Mode = 'Collect',
     [string]$CaseID = "",
     [string]$Analyst = "",
@@ -15041,7 +15041,13 @@ function Invoke-RegenerateOutputs {
     # v7.0 S5: analyst hand-off exports (l2t timeline CSV + indicator package)
     & $rgStep 'export pack' 'New-ExportPack' {
         New-ExportPack | Out-Null
-        $rgInfo['note'] = if ((Test-Path -LiteralPath (Join-Path $CaseDir 'ioc_package.csv')) -and ((Get-Item -LiteralPath (Join-Path $CaseDir 'ioc_package.csv') -ErrorAction SilentlyContinue).LastWriteTime -ge $rgStart)) { 'l2t_timeline.csv + ioc_package.csv' } else { '(no records)' }
+        # v7.0: note reflects whichever exports are actually fresh (either can be empty)
+        $exNames = @()
+        foreach ($ex in @('l2t_timeline.csv', 'ioc_package.csv')) {
+            $exP = Join-Path $CaseDir $ex
+            if ((Test-Path -LiteralPath $exP) -and ((Get-Item -LiteralPath $exP -ErrorAction SilentlyContinue).LastWriteTime -ge $rgStart)) { $exNames += $ex }
+        }
+        $rgInfo['note'] = if ($exNames.Count) { $exNames -join ' + ' } else { '(no records)' }
     }
     & $rgStep 'report' 'New-HtmlReport' {
         New-HtmlReport | Out-Null
@@ -15745,6 +15751,24 @@ function New-RedactedCopy {
     [IO.File]::WriteAllText((Join-Path $CaseDir 'report_redacted.html'), $html, (New-Object System.Text.UTF8Encoding($false)))
     $map.ToArray() | Export-Csv -LiteralPath (Join-Path $CaseDir 'redact_map.csv') -NoTypeInformation -Encoding UTF8
     Write-CaseLog ("    redact: report_redacted.html written - {0} token(s) (hosts {1}, users {2}, internal IPs {3}, MACs {4})" -f $map.Count, $counts['HOST'], $counts['USER'], $counts['IP-INT'], $counts['MAC']) 'Gray'
+}
+
+function Invoke-DeltaMode {
+    # v7.0 S3: analyst-side compare - adopt the NEWER case as the active session and
+    # diff it against an older baseline case. Same engine the collection flow uses
+    # (Invoke-DeltaCompare); only reads both cases, never touches live system state.
+    param([string]$Path, [string]$Baseline)
+    Write-Host ""
+    Write-Host "=== Case delta: what changed since the baseline ===" -ForegroundColor Cyan
+    if (-not $Baseline) { $Baseline = (Read-Host "  Baseline: older OPHIRA_*.zip or case folder path").Trim(' "') }
+    if (-not (Test-Path -LiteralPath $Baseline)) { Write-Host "  baseline not found: $Baseline" -ForegroundColor Red; return $false }
+    $meta = Open-CaseSession -Path $Path
+    if (-not $meta) { return $false }
+    Write-Host "  Newer   : $($meta.Computer) collected $($meta.StartedUTC)" -ForegroundColor Gray
+    Write-Host "  Baseline: $Baseline" -ForegroundColor Gray
+    try { Invoke-DeltaCompare -Path $Baseline } catch { Write-Host "  delta failed: $($_.Exception.Message)" -ForegroundColor Yellow; return $false }
+    Write-Host "  New findings: csv\$(Get-CaseCsvPath 'delta_new')" -ForegroundColor Green
+    return $true
 }
 
 function Invoke-ParseMode {
@@ -18158,6 +18182,7 @@ if ($Mode -ne 'Collect') {
         'Watch' { Invoke-WatchMode -Interval $WatchInterval | Out-Null }
         'SeedIocs' { Invoke-SeedIocsMode -Value $SeedValue | Out-Null }
         'Share' { Invoke-ShareMode -CasePath $ParsePath -OutDir $SharePath -ShareZip:$ShareZip }
+        'Delta' { Invoke-DeltaMode -Path $ParsePath -Baseline $DeltaPath | Out-Null }
         'Canary' { Invoke-CanaryMode -KeepLogging:$KeepLogging -Target $CanaryTarget -TargetUser $CanaryTargetUser | Out-Null }
     }
     # v2.51: opt-in verdict exit codes (-ExitVerdict): Parse/Collect regenerate the verdict in-session
