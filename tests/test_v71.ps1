@@ -15,12 +15,21 @@ function Get-Fn { param([string]$Name)
 
 . ([ScriptBlock]::Create((Get-Fn 'Get-InvariantDate')))
 . ([ScriptBlock]::Create((Get-Fn 'New-HuntFindings')))
+$hasChains = $true
+foreach ($n in 'New-AttackChains', 'Get-EntityKeyMap') {
+    try { . ([ScriptBlock]::Create((Get-Fn $n))) } catch { $hasChains = $false }
+}
+$hasVerdict = $true
+foreach ($n in 'Get-CompromiseVerdict', 'Get-LvlRank') {
+    try { . ([ScriptBlock]::Create((Get-Fn $n))) } catch { $hasVerdict = $false }
+}
 
 $script:caseCsv = @{}
 $script:saved = @{}
+$Computer = 'DESKTOP-EX01'   # host name the chain engine reads through dynamic scoping
 function Import-CaseCsv { param([string]$Name) $n = $Name -replace '\.csv$', ''; if ($script:caseCsv.ContainsKey($n)) { return @($script:caseCsv[$n]) }; return @() }
 function Save-Rows { param([string]$Name, [object]$Rows) $script:saved[$Name] = @($Rows) }
-function Write-CaseLog { param($_m) }
+function Write-CaseLog { param($_m) $null = $_m }
 function Test-IsUserWritablePath { param([string]$p) return ($p -match '(?i)^c:\\users\\') }
 function Get-KnownBadRegexes { return @() }
 $script:Verbosity = 2
@@ -119,6 +128,172 @@ if ($overflow) {
 Check 'T1.8a $find optional params' ($script:src -match [regex]::Escape('[string]$etime = [string]$jacct') -or $script:src -match [regex]::Escape("[string]`$etime = '', [string]`$jacct = ''"))
 Check 'T1.8b row build carries keys' ($script:src -match 'EvidenceTime = \$etime' -and $script:src -match 'JAccount = \$jacct' -and $script:src -match 'JProcess = \$jproc' -and $script:src -match 'JIp = \$jip' -and $script:src -match 'JLogonId = \$jlogonid')
 Check 'T1.8c cap path propagates keys' ($script:src -match [regex]::Escape('Entity = "+ $($rCap[$capKey] - 15) more"; Attck = $proto.Attck; Evidence') -and $script:src -match 'EvidenceTime = \$proto\.EvidenceTime')
+
+# ================= Part 2: S2 attack-chain engine =================
+# Flat schema: attack_chains.csv rows = chain STEPS keyed by ChainId
+# (ChainId, Entity, EntityKind, Stage, Time, Source, Rule, Message, Technique, Detail, Score + Sources/StepCount/TechniquePath repeated per row)
+
+function Invoke-Chains { param([hashtable]$Csv)
+    $script:caseCsv = $Csv
+    $script:saved = @{}
+    New-AttackChains
+    if ($script:saved.ContainsKey('attack_chains')) { return @($script:saved['attack_chains']) }
+    return @()
+}
+
+$T = '2026-11-28'
+function F { param([string]$Rule, [string]$Sev, [string]$Entity, [string]$Etime, [string]$Jacct = '', [string]$Jproc = '', [string]$Jip = '', [string]$Attck = '')
+    [pscustomobject]@{ Found = "$T 23:59:00"; Rule = $Rule; Severity = $Sev; Entity = $Entity; Attck = $Attck; Evidence = 'synthetic'; EvidenceTime = $Etime; JAccount = $Jacct; JLogonId = ''; JProcess = $Jproc; JIp = $Jip }
+}
+
+# scenario A: full account chain for jsmith (2 seeds + logon/proc/prefetch/network/share/persist joins)
+$aCsv = @{
+    'hunt_findings'         = @(
+        (F 'System process with wrong parent (genealogy violation)' 'high' 'jsmith' "$T 10:00:00" '' 'svchost.exe' '' 'T1036.005')
+        (F 'Kerberos ticket request anomalies' 'medium' 'jsmith' "$T 10:20:00" 'jsmith' 'implant.exe' '10.1.2.9' 'T1558')
+    )
+    'security_auth_events'  = @([pscustomobject]@{ Time = "$T 10:05:00"; EventId = '4624'; Account = 'jsmith'; LogonId = '0x1234'; LogonType = '2'; SourceIp = '10.9.9.9' })
+    'security_proc_events'  = @(
+        [pscustomobject]@{ Time = "$T 10:10:00"; Account = 'jsmith'; LogonId = '0x1234'; NewProcess = 'C:\Windows\System32\cmd.exe'; ParentProcess = 'C:\Windows\explorer.exe'; CommandLine = '' }
+        [pscustomobject]@{ Time = "$T 10:12:00"; Account = 'jsmith'; LogonId = '0x1234'; NewProcess = 'C:\Windows\System32\powershell.exe'; ParentProcess = 'C:\Windows\System32\cmd.exe'; CommandLine = '' }
+    )
+    'sysmon_proc_create'    = @([pscustomobject]@{ Time = "$T 10:14:00"; Image = 'C:\Windows\Temp\implant.exe'; User = 'jsmith'; ParentImage = 'C:\Windows\System32\powershell.exe' })
+    'prefetch_parsed'       = @([pscustomobject]@{ ExecutableName = 'IMPLANT.EXE'; LastRun = "$T 10:14:30" })
+    'sysmon_network'        = @([pscustomobject]@{ Time = "$T 10:15:00"; Image = 'C:\Windows\Temp\implant.exe'; User = 'jsmith'; DestIp = '77.7.7.7'; DestPort = '443' })
+    'security_share_access' = @([pscustomobject]@{ Time = "$T 10:16:00"; Account = 'jsmith'; LogonId = '0x1234'; ShareName = 'ADMIN$' })
+    'autoruns_runkeys'      = @([pscustomobject]@{ User = 'jsmith'; Name = 'Updater'; Location = 'HKCU Run' })
+    'security_task_install' = @([pscustomobject]@{ Time = "$T 10:19:00"; Account = 'jsmith'; TaskName = 'EvilTask'; Command = 'powershell -enc AAAA' })
+}
+
+# scenario B: single seed, no joins -> no chain
+$bCsv = @{ 'hunt_findings' = @((F 'Renamed LOLBin (version-info mismatch)' 'high' 'evil.exe' "$T 15:00:00" '' 'evil.exe')) }
+
+# scenario C: excluded entities never seed or join
+$cCsv = @{ 'hunt_findings' = @(
+    (F 'x' 'high' 'SYSTEM' "$T 13:00:00" 'SYSTEM')
+    (F 'x' 'high' 'WS-01$' "$T 13:05:00")
+    (F 'x' 'medium' 'DWM-1' "$T 13:10:00")
+) }
+
+# scenario D: host chain (hayabusa seed) - 3 sources -> floor 3; 2 sources -> floor 2
+$dHay = @([pscustomobject]@{ Timestamp = "$T 16:00:00"; Level = 'medium'; RuleTitle = 'Suspicious Service Installation'; Computer = 'DESKTOP-EX01' })
+$dProc = @([pscustomobject]@{ Time = "$T 16:01:00"; Account = 'svc_scan'; LogonId = ''; NewProcess = 'C:\Windows\Temp\probe.exe'; ParentProcess = 'C:\Windows\System32\services.exe'; CommandLine = '' })
+$dNet = @([pscustomobject]@{ Time = "$T 16:02:00"; Image = 'C:\Windows\Temp\probe.exe'; User = ''; DestIp = '77.7.7.8'; DestPort = '80' })
+$dCsv = @{ 'hayabusa_timeline' = $dHay; 'security_proc_events' = $dProc; 'sysmon_network' = $dNet }
+$d2Csv = @{ 'hayabusa_timeline' = $dHay; 'security_proc_events' = $dProc }
+
+# scenario E: floor rules for account chains
+$e1Csv = @{ 'hunt_findings' = @(
+    (F 'Kerberos ticket request anomalies' 'medium' 'bob' "$T 14:00:00" 'bob')
+    (F 'Run key with suspicious command' 'medium' 'bob' "$T 14:10:00" 'bob')
+) }
+$e2Csv = @{
+    'hunt_findings'        = $e1Csv['hunt_findings']
+    'security_proc_events' = @([pscustomobject]@{ Time = "$T 14:05:00"; Account = 'bob'; LogonId = '0x777'; NewProcess = 'C:\Windows\Temp\tool.exe'; ParentProcess = 'C:\Windows\explorer.exe'; CommandLine = '' })
+    'sysmon_network'       = @([pscustomobject]@{ Time = "$T 14:06:00"; Image = 'C:\Windows\Temp\tool.exe'; User = 'bob'; DestIp = '77.7.7.9'; DestPort = '443' })
+}
+
+# scenario F: session_stories SessionKey alias joins a proc row into the same chain
+$fCsv = @{
+    'hunt_findings'        = @((F 'x' 'medium' 'bob' "$T 17:00:00" 'bob'))
+    'security_proc_events' = @([pscustomobject]@{ Time = "$T 17:05:00"; Account = ''; LogonId = '0x9999'; NewProcess = 'C:\Windows\Temp\w.exe'; ParentProcess = 'C:\Windows\explorer.exe'; CommandLine = '' })
+    'session_stories'      = @([pscustomobject]@{ SessionKey = 'L0x9999'; User = 'bob' })
+}
+
+# scenario I: step cap - 75 proc rows for jsmith must cap, seeds survive
+$capProc = @(1..75 | ForEach-Object { [pscustomobject]@{ Time = "$T 18:$('{0:d2}' -f ($_ % 60)):00"; Account = 'jsmith'; LogonId = '0x1234'; NewProcess = "C:\Windows\System32\p$_.exe"; ParentProcess = 'C:\Windows\explorer.exe'; CommandLine = '' } })
+$iCsv = @{ 'hunt_findings' = @((F 'x' 'medium' 'jsmith' "$T 18:00:00" 'jsmith')); 'security_proc_events' = $capProc }
+
+Write-Host '== S2 attack-chain engine ==' -ForegroundColor Cyan
+
+if (-not $hasChains) {
+    Write-Host '  SKIP-WARN: New-AttackChains / Get-EntityKeyMap missing from Ophira.ps1' -ForegroundColor Yellow
+    $script:fail += 1
+    Check 'T2.0 chain functions exist' $false
+    Write-Host ''
+    if ($script:fail -gt 0) { Write-Host "test_v71: $($script:fail) FAILURE(S)" -ForegroundColor Red; exit 1 } else { Write-Host 'test_v71: ALL PASS' -ForegroundColor Green }
+    return
+}
+
+$chains = Invoke-Chains $aCsv
+$js = @($chains | Where-Object { $_.Entity -eq 'jsmith' })
+Check 'T2.1a jsmith chain emitted' ($js.Count -ge 10)
+Check 'T2.1b one ChainId for jsmith' (@($js | Group-Object ChainId).Count -eq 1)
+if ($js.Count -ge 10) {
+    $cid = $js[0].ChainId
+    Check 'T2.1c ChainId stable format' ("$cid" -like 'AC*')
+    Check 'T2.1d EntityKind = account' ("$($js[0].EntityKind)" -eq 'account')
+    Check 'T2.1e >= 6 distinct sources' (@($js | Group-Object Source).Count -ge 6)
+    Check 'T2.1f Score 3 (high seed)' ($js[0].Score -eq 3)
+    Check 'T2.1g TechniquePath format a -> b' ("$($js[0].TechniquePath)" -match '->')
+    Check 'T2.1h logon step from security_auth_events' (@($js | Where-Object { "$($_.Stage)" -eq 'logon' -and "$($_.Source)" -eq 'security_auth_events' }).Count -eq 1)
+    $ranks = @{ credential = 0; logon = 1; execution = 2; network = 3; lateral = 4; persistence = 5; evidence = 6 }
+    $ordered = $true
+    for ($i = 1; $i -lt $js.Count; $i++) { if ($ranks["$($js[$i].Stage)"] -lt $ranks["$($js[$i - 1].Stage)"]) { $ordered = $false } }
+    Check 'T2.1i steps in stage order' $ordered
+    Check 'T2.1j persistence steps present (runkey + task)' (@($js | Where-Object { "$($_.Stage)" -eq 'persistence' }).Count -ge 2)
+    Check 'T2.1k every row carries Entity/Stage/Source/Detail' (@($js | Where-Object { -not "$($_.Entity)" -or -not "$($_.Stage)" -or -not "$($_.Source)" -or -not "$($_.Detail)" }).Count -eq 0)
+    Check 'T2.1l prefetch step joined by proc-name alias' (@($js | Where-Object { "$($_.Source)" -eq 'prefetch_parsed' }).Count -eq 1)
+    Check 'T2.1m run-key step joined without time' (@($js | Where-Object { "$($_.Source)" -eq 'autoruns_runkeys' -and -not "$($_.Time)" }).Count -eq 1)
+} else { foreach ($x in 'T2.1c ChainId stable format', 'T2.1d EntityKind = account', 'T2.1e >= 6 distinct sources', 'T2.1f Score 3 (high seed)', 'T2.1g TechniquePath format a -> b', 'T2.1h logon step from security_auth_events', 'T2.1i steps in stage order', 'T2.1j persistence steps present (runkey + task)', 'T2.1k every row carries Entity/Stage/Source/Detail', 'T2.1l prefetch step joined by proc-name alias', 'T2.1m run-key step joined without time') { Check $x $false } }
+
+Check 'T2.2 single seed -> no chain rows' ((Invoke-Chains $bCsv).Count -eq 0)
+Check 'T2.3 SYSTEM/machine/DWM entities -> no chains' ((Invoke-Chains $cCsv).Count -eq 0)
+
+$dh = @(Invoke-Chains $dCsv | Where-Object { "$($_.EntityKind)" -eq 'host' })
+Check 'T2.4a host chain for DESKTOP-EX01 (3 rows)' (@($dh | Where-Object { $_.Entity -eq 'DESKTOP-EX01' }).Count -ge 3)
+$dh1 = @($dh | Where-Object { $_.Entity -eq 'DESKTOP-EX01' })[0]
+if ($dh1) { Check 'T2.4b 3 distinct sources -> Score 3' ($dh1.Score -eq 3) } else { Check 'T2.4b 3 distinct sources -> Score 3' $false }
+$dh2 = @(Invoke-Chains $d2Csv | Where-Object { "$($_.EntityKind)" -eq 'host' -and $_.Entity -eq 'DESKTOP-EX01' })[0]
+if ($dh2) { Check 'T2.4c 2 sources, no high -> Score 2' ($dh2.Score -eq 2) } else { Check 'T2.4c 2 sources, no high -> Score 2' $false }
+
+$e1 = @(Invoke-Chains $e1Csv)[0]
+if ($e1) { Check 'T2.5a 2 medium seeds, 1 source -> Score 2' ($e1.Score -eq 2) } else { Check 'T2.5a 2 medium seeds, 1 source -> Score 2' $false }
+$e2 = @(Invoke-Chains $e2Csv)[0]
+if ($e2) { Check 'T2.5b 3 distinct sources -> Score 3' ($e2.Score -eq 3) } else { Check 'T2.5b 3 distinct sources -> Score 3' $false }
+
+$fc = Invoke-Chains $fCsv
+Check 'T2.6 SessionKey alias joins proc row into bob chain' (@($fc | Where-Object { "$($_.Entity)" -eq 'bob' -and "$($_.Source)" -eq 'security_proc_events' }).Count -eq 1)
+
+$ic = @(Invoke-Chains $iCsv | Where-Object { $_.Entity -eq 'jsmith' })
+Check 'T2.7 step cap: chain stays <= 62 rows, seed survives' ($ic.Count -le 62 -and (@($ic | Where-Object { "$($_.Stage)" -eq 'evidence' }).Count -ge 1))
+
+# verdict harness deps (Get-CompromiseVerdict needs case dirs + host-only helper stubs)
+$RawDir = Join-Path $env:TEMP 'ophira_v71_verdict'
+$MemDir = Join-Path $RawDir 'mem'
+$CaseDir = Join-Path $RawDir 'case'
+$LogHours = 168
+$script:EndpointAdmin = $true
+function Test-CaseCsv { param([string]$Name) $n = $Name -replace '\.csv$', ''; return $script:caseCsv.ContainsKey($n) }
+function Get-DotNetRelease { return 'none' }
+function Get-ToolsDir { return $null }
+function Test-IsAdmin { return $true }
+
+if ($hasVerdict) {
+    $script:caseCsv = @{ 'attack_chains' = @(
+        [pscustomobject]@{ ChainId = 'AC001'; Entity = 'jsmith'; EntityKind = 'account'; Stage = 'evidence'; Time = "$T 10:00:00"; Source = 'hunt_findings'; Rule = 'x'; Message = ''; Technique = ''; Detail = 'd'; Score = 3; Sources = 6; StepCount = 10; TechniquePath = 'a -> b' }
+        [pscustomobject]@{ ChainId = 'AC001'; Entity = 'jsmith'; EntityKind = 'account'; Stage = 'logon'; Time = "$T 10:05:00"; Source = 'security_auth_events'; Rule = ''; Message = ''; Technique = ''; Detail = 'd'; Score = 3; Sources = 6; StepCount = 10; TechniquePath = 'a -> b' }
+        [pscustomobject]@{ ChainId = 'AC002'; Entity = 'bob'; EntityKind = 'account'; Stage = 'evidence'; Time = "$T 14:00:00"; Source = 'hunt_findings'; Rule = 'x'; Message = ''; Technique = ''; Detail = 'd'; Score = 2; Sources = 2; StepCount = 2; TechniquePath = 'a' }
+        [pscustomobject]@{ ChainId = 'AC002'; Entity = 'bob'; EntityKind = 'account'; Stage = 'evidence'; Time = "$T 14:10:00"; Source = 'autoruns_runkeys'; Rule = 'x'; Message = ''; Technique = ''; Detail = 'd'; Score = 2; Sources = 2; StepCount = 2; TechniquePath = 'a' }
+    ) }
+    $v1 = Get-CompromiseVerdict
+    $sig3 = @($v1.Signals | Where-Object { $_.Signal -like 'Correlated attack chain*' -and $_.Weight -eq 3 })
+    Check 'T2.8a verdict: floor-3 chain -> weight 3 signal' ($sig3.Count -eq 1)
+    $sig2 = @($v1.Signals | Where-Object { $_.Signal -like 'Correlated attack chain*' -and $_.Weight -eq 2 })
+    Check 'T2.8b verdict: floor-2-only chain -> weight 2 signal' ($sig2.Count -eq 1)
+    $script:caseCsv = @{}
+    $v0 = Get-CompromiseVerdict
+    Check 'T2.8c pre-v7 case (no chains) -> no chain signal, no crash' (@($v0.Signals | Where-Object { $_.Signal -like 'Correlated attack chain*' }).Count -eq 0)
+} else { Check 'T2.8a verdict door' $false; Check 'T2.8b verdict door' $false; Check 'T2.8c no chains -> no signal' $false }
+
+Check 'T2.9a CsvCatMap attack_chains = derived' ($script:src -match [regex]::Escape("'attack_chains' = 'derived'"))
+Check 'T2.9b regen step present' ($script:src -match [regex]::Escape("'attack chains'"))
+Check 'T2.9c chain cap 40' ($script:src -match [regex]::Escape('-First 40'))
+Check 'T2.9d seed sources include hunt + hayabusa + tcorr' ($script:src -match [regex]::Escape("'hunt_findings'") -and $script:src -match [regex]::Escape("'hayabusa_timeline'") -and $script:src -match [regex]::Escape("'exec_tcorr'"))
+Check 'T2.9e verdict signal literal' ($script:src -match [regex]::Escape("'Correlated attack chain"))
+Check 'T2.9f coverage row' ($script:src -match [regex]::Escape("'Attack chains"))
+Check 'T2.9g nav anchor chains' ($script:src -match [regex]::Escape("<a name='chains'>"))
+Check 'T2.9h desc map entry' ($script:src -match "'attack_chains'\s*=\s*'")
 
 Write-Host ''
 if ($script:fail -gt 0) { Write-Host "test_v71: $($script:fail) FAILURE(S)" -ForegroundColor Red; exit 1 } else { Write-Host 'test_v71: ALL PASS' -ForegroundColor Green }

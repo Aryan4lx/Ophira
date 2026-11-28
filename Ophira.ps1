@@ -647,6 +647,7 @@ $script:CsvCatMap = @{
     'ioc_export' = 'derived'; 'process_pivot' = 'derived'; 'leads' = 'derived'
     'exec_stacks_byname' = 'derived'; 'exec_stacks_bypath' = 'derived'; 'exec_window_ratio' = 'derived'
     'recon_sessions' = 'derived'; 'exec_tcorr' = 'derived'; 'srum_app_totals' = 'derived'
+    'attack_chains' = 'derived'
     'consistency_flags' = 'derived'
     'sigma_baseline_diff' = 'derived'
 }
@@ -6741,6 +6742,7 @@ function New-HtmlReport {
     $authSum = @(Import-CaseCsv 'security_auth_summary.csv')
     $authEv = @(Import-CaseCsv 'security_auth_events.csv')
     $sessStories = @(Import-CaseCsv 'session_stories.csv')
+    $attackChains = @(Import-CaseCsv 'attack_chains.csv')   # v7.0: chain cards
     $runKeys = @(Import-CaseCsv 'autoruns_runkeys.csv')
     $tasksFlag = @(Import-CaseCsv 'scheduled_tasks_flagged.csv')
     # v2.83: ghost/hidden tasks + ntds access + execution-evidence extras
@@ -7112,6 +7114,7 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
         sigma = $hayRows.Count
         logons = $authEv.Count + $authSum.Count + $brute.Count + $secNav
         sessions = $sessStories.Count
+        chains = $attackChains.Count
         useract = $userActNav
         persistence = $tasksFlag.Count + $svcFlag.Count + $wmiBind.Count + $runKeys.Count + $asepHot.Count + $certHot.Count + $taskCacheAnom.Count + $taskDel.Count + $esentRows.Count
         filesystem = $usnBursts.Count + $pfParsed.Count + $mftRecent.Count
@@ -7128,7 +7131,7 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
     $nLabel = [ordered]@{
         verdict = 'Verdict'; activity = 'Activity picture'; leads = 'Leads'; coverage = 'Coverage'; attack = 'ATT&CK'; ioc = 'IOCs'
         tactics = 'Findings by tactic'; yara = 'YARA'; processes = 'Processes'; sigma = 'Sigma'
-        logons = 'Logons'; sessions = 'Session stories'; useract = 'User activity'; persistence = 'Persistence'; filesystem = 'File system'; beacons = 'Beaconing'
+        logons = 'Logons'; sessions = 'Session stories'; chains = 'Attack chains'; useract = 'User activity'; persistence = 'Persistence'; filesystem = 'File system'; beacons = 'Beaconing'
         network = 'Network'; drivers = 'Drivers'; hunt = 'Hunt'; entities = 'Entities'
         snapshot = 'Snapshot'; posture = 'Posture'; timeline = 'Timeline'; focus = 'Focus'; recommendations = 'Recommendations'
         evidence = 'Evidence index'
@@ -7139,7 +7142,7 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
     $navGroups = [ordered]@{
         'Overview' = @('verdict','activity','leads','coverage')
         'Findings' = @('attack','ioc','tactics','yara','processes','sigma','hunt')
-        'Context' = @('logons','sessions','useract','entities','persistence','filesystem','beacons','network','drivers')
+        'Context' = @('logons','sessions','chains','useract','entities','persistence','filesystem','beacons','network','drivers')
         'Host state' = @('snapshot','posture','timeline','focus')
         'Reference' = @('recommendations','evidence')
     }
@@ -8141,6 +8144,28 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
         }
     } else {
         $null = $sb.AppendLine("<div class='meta'>No interactive/RDP sessions parsed from security_auth_events (no 4624 logon-type 2/7/10 rows in the window, or Security auditing off). Lock/unlock and fast-user-switch bookends additionally need 'Other Logon Events' auditing: auditpol /set /subcategory:`"Other Logon Events`" /success:enable - console/RDP switch events still arrive via TerminalServices-LocalSessionManager without it.</div>")
+    }
+
+    # ---------- v7.0 attack-chain cards: one timeline per correlated entity ----------
+    $null = $sb.AppendLine("<a name='chains'></a><h2>Attack chains</h2>")
+    if ($attackChains.Count -gt 0) {
+        $acGroups = @($attackChains | Group-Object ChainId | Sort-Object { [int](Get-SafeNumber $_.Group[0].Score 0) }, { $_.Count } -Descending)
+        Add-CapNote $acGroups.Count 12 'attack_chains' 'Chain cards'
+        $null = $sb.AppendLine("<div class='meta'>Multiple flagged findings stitched into one entity timeline (account or host): seeds are hunt-rule hits, Sigma detections and t-corr candidates; steps join by account, logon-session ID, source IP, process name and USB serial, ordered credential -> logon -> execution -> network -> lateral -> persistence. <b>Score</b> 3 = high seed or 3+ distinct sources. Cap: 12 cards shown - full timeline: <span style='font-family:Consolas,monospace'>csv\$(Get-CaseCsvPath 'attack_chains')</span>.</div>")
+        foreach ($acg in ($acGroups | Select-Object -First 12)) {
+            $acRows = @($acg.Group | Sort-Object { if ("$($_.Time)") { $_.Time } else { '9999' } }, { "$($_.Stage)" })
+            $ac0 = $acRows[0]
+            $acTech = ($acRows | ForEach-Object { "$($_.Technique)" } | Where-Object { $_ } | Select-Object -Unique) -join ' -> '
+            $null = $sb.AppendLine("<h3>$(ConvertTo-HtmlEsc "$($ac0.ChainId)") - $(ConvertTo-HtmlEsc "$($ac0.Entity)") <span class='meta'>($($ac0.EntityKind), score $($ac0.Score), $($acRows.Count) steps$(if ($acTech) { " - $(ConvertTo-HtmlEsc $acTech)" }))</span></h3>")
+            $null = $sb.AppendLine("<table><tr><th>Stage</th><th>Time</th><th>Detail</th><th>Source</th><th>Rule</th></tr>")
+            foreach ($ar in ($acRows | Select-Object -First 60)) {
+                $null = $sb.AppendLine("<tr><td><b>$(ConvertTo-HtmlEsc "$($ar.Stage)")</b></td><td>$(ConvertTo-HtmlEsc "$($ar.Time)")</td><td class='path'>$(ConvertTo-HtmlEsc "$($ar.Detail)")</td><td>$(ConvertTo-HtmlEsc "$($ar.Source)")</td><td>$(ConvertTo-HtmlEsc "$($ar.Rule)")</td></tr>")
+            }
+            $null = $sb.AppendLine('</table>')
+            if ($acRows.Count -gt 60) { $null = $sb.AppendLine("<div class='meta'>showing first 60 of $($acRows.Count) steps</div>") }
+        }
+    } else {
+        $null = $sb.AppendLine("<div class='meta'>No correlated attack chains - a chain needs multiple flagged findings (hunt rules, Sigma detections or t-corr candidates) for the same account/host inside one time window. Single findings still appear in the hunt and Sigma sections.</div>")
     }
 
     # v2.88 USER ACTIVITY section - per-account rollup built above
@@ -9434,6 +9459,7 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
         'iis_anomalies'                   = 'IIS anomalies: error bursts, suspicious URIs, POSTs to upload paths, headless POSTs'
         'session_activity'                = '4624 LogonId x 4688/5145 joins - which logon session (human/IP) did what'
         'session_stories'                 = 'Per-session narrative: logon (type/source), lock/unlock + fast-user-switch bookends, session/account activity, and how the session ended'
+        'attack_chains'                   = 'Correlated attack chains: flagged findings (hunt rules, Sigma, t-corr) stitched into one timeline per account/host - credential -> logon -> execution -> network -> lateral -> persistence'
         'process_chains'                  = 'Ancestry chains for flagged binaries (4688 lineage + live PPID) - how it got there'
         'memory_live_scan'                = 'Flagged-process minidumps + YARA hits found in live memory'
         'sysmon_image_load'               = 'Sysmon DLL loads (EID 7) - side-load data source'
@@ -9457,6 +9483,7 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
         'process_chains'                  = 'built from 4688 events - with process auditing disabled almost no lineage is recoverable'
         'session_activity'                = 'joins 4688/5145 events - nothing to join when process/share auditing is disabled'
         'session_stories'                 = 'needs interactive/RDP 4624 logons (types 2/7/10) in the window - short windows, server-only collection or non-interactive presets leave none; lock/switch bookends additionally need Other Logon Events auditing'
+        'attack_chains'                   = 'needs multiple flagged findings for the same account/host in one window - a single detection cannot form a chain (the hunt and Sigma sections show those on their own)'
         'rdp_localsession'                = 'no RDP session events (EID 21/22/24/25) in the window - EID 59 rows in this channel are VMware session probes, not RDP activity'
         'rdp_connections'                 = 'no inbound RDP connection events (EID 1149) in the window'
         'system_new_services'             = 'no EID 7045 service installs in the window'
@@ -11598,6 +11625,276 @@ function New-CaseIocExport {
     }
 }
 
+function Get-EntityKeyMap {
+    # v7.0: alias keys for the attack-chain engine - account names, LogonIds (4624 +
+    # session_stories SessionKey) and profile SIDs all resolve to a display account name.
+    $map = @{}
+    foreach ($a in @(Import-CaseCsv 'security_auth_events')) {
+        if (@('4624', '4625') -notcontains "$($a.EventId)") { continue }
+        $short = ("$($a.Account)").Trim() -replace '^.*\\', ''
+        if (-not $short) { continue }
+        $map["a:$($short.ToLower())"] = $short
+        $lid = ("$($a.LogonId)").Trim().ToLower()
+        if ($lid) { $map["l:$lid"] = $short }
+    }
+    foreach ($s in @(Import-CaseCsv 'session_stories')) {
+        $sk = ("$($s.SessionKey)").Trim().ToLower()
+        $short = ("$($s.User)").Trim() -replace '^.*\\', ''
+        if ($sk -and $short) {
+            $map[$sk] = $short
+            $bare = $sk -replace '^l', ''
+            if ($bare) { $map["l:$bare"] = $short }
+        }
+    }
+    foreach ($p in @(Import-CaseCsv 'profile_list')) {
+        $sid = ("$($p.Sid)").Trim().ToLower()
+        $short = ("$($p.User)").Trim() -replace '^.*\\', ''
+        if ($sid -match '^s-1-5' -and $short) { $map["s:$sid"] = $short }
+    }
+    return $map
+}
+
+function New-AttackChains {
+    # v7.0 S2: per-entity attack chains - flagged findings (hunt/hayabusa/t-corr) seed a
+    # timeline per account/host/process; evidence steps join by the alias keys and proc-name
+    # matches. A lone seed is not a chain (min 2 rows). Score floor: 3 when any seed is high+
+    # or the chain has >=3 distinct sources, else 2. One row per step -> csv\derived\attack_chains.csv
+    # (ChainId groups). DNS cache is never joined (no user attribution in the cache export).
+    $keyMap = Get-EntityKeyMap
+    $exclRe = '^(system|local service|network service|dwm-\d+|umfd-\d+|window manager|font driver host)$'
+    $rank = @{ credential = 0; logon = 1; execution = 2; network = 3; lateral = 4; persistence = 5; evidence = 6 }
+    $ents = @{}
+    $aliasEnt = @{}
+
+    $getEnt = {
+        param([string]$Key, [string]$Display, [string]$Kind)
+        if (-not $ents.ContainsKey($Key)) {
+            $null = $ents.Add($Key, [pscustomobject]@{ Key = $Key; Display = $Display; Kind = $Kind; Seeds = (New-Object System.Collections.Generic.List[object]); Steps = (New-Object System.Collections.Generic.List[object]); Hi = $false; Tech = (New-Object System.Collections.Generic.List[string]) })
+        }
+        return $ents[$Key]
+    }
+    $resAcct = {
+        param([string]$Acct, [string]$LogonId, [string]$SidOrUser)
+        $name = ''
+        $a = "$Acct".Trim()
+        if ($a) { $name = $a -replace '^.*\\', '' }
+        if (-not $name) {
+            $lid = "$LogonId".Trim().ToLower()
+            if ($lid -and $keyMap.ContainsKey("l:$lid")) { $name = $keyMap["l:$lid"] }
+        }
+        if (-not $name) {
+            $u = "$SidOrUser".Trim()
+            if ($u) {
+                $ul = $u.ToLower()
+                if ($u -match '^S-1-5' -and $keyMap.ContainsKey("s:$ul")) { $name = $keyMap["s:$ul"] }
+                else { $name = $u -replace '^.*\\', '' }
+            }
+        }
+        if (-not $name) { return $null }
+        if ($name.EndsWith('$')) { return $null }
+        if ($name.ToLower() -match $exclRe) { return $null }
+        return & $getEnt "a:$($name.ToLower())" $name 'account'
+    }
+    $mkStep = { param([string]$Stage, [string]$Time, [string]$Source, [string]$Rule, [string]$Message, [string]$Tech, [string]$Detail, [bool]$Hi)
+        [pscustomobject]@{ Stage = $Stage; Time = $Time; Source = $Source; Rule = $Rule; Message = $Message; Technique = $Tech; Detail = $Detail; Hi = $Hi }
+    }
+    $fmtT = { param([datetime]$d) if ($d -ne [datetime]::MinValue) { $d.ToString('yyyy-MM-dd HH:mm:ss') } else { '' } }
+
+    # ---- seeds ----
+    foreach ($h in @(Import-CaseCsv 'hunt_findings')) {
+        $et = Get-InvariantDate "$($h.EvidenceTime)"
+        if ($et -eq [datetime]::MinValue) { $et = Get-InvariantDate "$($h.Found)" }
+        $tstr = & $fmtT $et
+        if (-not $tstr) { $tstr = "$($h.Found)" }
+        $ent = & $resAcct "$($h.JAccount)" "$($h.JLogonId)" ''
+        if (-not $ent) {
+            $raw = ("$($h.Entity)").Trim()
+            if ($raw -and $raw -notmatch '\\') { $ent = & $resAcct $raw '' '' }
+        }
+        if (-not $ent) { continue }
+        $hi = ("$($h.Severity)") -match '^(high|critical)$'
+        $ev = ("$($h.Evidence)") -replace '\s+', ' '
+        if ($ev.Length -gt 160) { $ev = $ev.Substring(0, 160) }
+        $step = & $mkStep 'evidence' $tstr 'hunt_findings' "$($h.Rule)" $ev "$($h.Attck)" "flagged: $($h.Rule)" $hi
+        $null = $ent.Seeds.Add($step)
+        if ($hi) { $ent.Hi = $true }
+        if ("$($h.Attck)") { $null = $ent.Tech.Add("$($h.Attck)") }
+        $jp = ("$($h.JProcess)").Trim().ToLower()
+        if ($jp -and -not $aliasEnt.ContainsKey($jp)) { $aliasEnt[$jp] = $ent.Key }
+    }
+    foreach ($r in @(Import-CaseCsv 'hayabusa_timeline')) {
+        $rk = Get-LvlRank "$($r.Level)"
+        if ($rk -lt 3) { continue }
+        $comp = ("$($r.Computer)").Trim()
+        if (-not $comp) { continue }
+        $ent = & $getEnt "h:$($comp.ToLower())" $comp 'host'
+        $et = Get-InvariantDate "$($r.Timestamp)"
+        $tstr = & $fmtT $et
+        if (-not $tstr) { $tstr = "$($r.Timestamp)" }
+        $hi = $rk -ge 4
+        $step = & $mkStep 'evidence' $tstr 'hayabusa_timeline' "$($r.RuleTitle)" '' '' "Sigma $($r.Level): $($r.RuleTitle)" $hi
+        $null = $ent.Seeds.Add($step)
+        if ($hi) { $ent.Hi = $true }
+    }
+    foreach ($c in @(Import-CaseCsv 'exec_tcorr')) {
+        if (("$($c.Bond)") -notmatch 'candidate flagged') { continue }
+        $name = ("$($c.Name)").Trim()
+        if (-not $name) { continue }
+        $ent = & $getEnt "p:$($name.ToLower())" $name 'process'
+        $et = Get-InvariantDate "$($c.First)"
+        $tstr = & $fmtT $et
+        if (-not $tstr) { $tstr = "$($c.First)" }
+        $step = & $mkStep 'evidence' $tstr 'exec_tcorr' "Execution correlation ($($c.Seed))" '' '' "nearest-neighbour timing: seed $($c.Seed) - $($c.Bond)" $false
+        $null = $ent.Seeds.Add($step)
+        if (-not $aliasEnt.ContainsKey($name.ToLower())) { $aliasEnt[$name.ToLower()] = $ent.Key }
+    }
+
+    # ---- member steps ----
+    $hostEnt = { if ($Computer) { return & $getEnt "h:$(("$Computer").ToLower())" $Computer 'host' } else { return $null } }
+    foreach ($r in @(Import-CaseCsv 'security_auth_events')) {
+        if (@('4624', '4625') -notcontains "$($r.EventId)") { continue }
+        $ent = & $resAcct "$($r.Account)" "$($r.LogonId)" ''
+        if (-not $ent) { continue }
+        $et = Get-InvariantDate "$($r.Time)"
+        if ("$($r.EventId)" -eq '4625') { $det = "failed logon (4625) type $($r.LogonType) from $($r.SourceIp)" }
+        else { $det = "interactive/remote logon (4624) type $($r.LogonType) from $($r.SourceIp)" }
+        $step = & $mkStep 'logon' (& $fmtT $et) 'security_auth_events' '' '' 'T1078' $det $false
+        $null = $ent.Steps.Add($step)
+    }
+    foreach ($r in @(Import-CaseCsv 'security_kerberos')) {
+        if ("$($r.EventId)" -ne '4768') { continue }
+        $ent = & $resAcct "$($r.Account)" '' ''
+        if (-not $ent) { continue }
+        $et = Get-InvariantDate "$($r.Time)"
+        $step = & $mkStep 'credential' (& $fmtT $et) 'security_kerberos' '' '' 'T1558' "kerberos AS-REQ (4768) from $($r.IpAddress)" $false
+        $null = $ent.Steps.Add($step)
+    }
+    $procAliasSeen = @{}
+    foreach ($src in @('security_proc_events', 'sysmon_proc_create')) {
+        foreach ($r in @(Import-CaseCsv $src)) {
+            $img = if ($src -eq 'sysmon_proc_create') { "$($r.Image)" } else { "$($r.NewProcess)" }
+            if (-not $img) { continue }
+            $leaf = ''
+            try { $leaf = (Split-Path $img -Leaf).ToLower() } catch { continue }
+            if (-not $leaf) { continue }
+            $par = if ($src -eq 'sysmon_proc_create') { "$($r.ParentImage)" } else { "$($r.ParentProcess)" }
+            $pLeaf = ''
+            if ($par) { try { $pLeaf = (Split-Path $par -Leaf).ToLower() } catch { } }
+            $ent = & $resAcct "$($r.Account)" "$($r.LogonId)" "$($r.User)"
+            $et = Get-InvariantDate "$($r.Time)"
+            $cmd = "$($r.CommandLine)" -replace '\s+', ' '
+            if ($cmd.Length -gt 120) { $cmd = $cmd.Substring(0, 120) }
+            $det = "$leaf (parent $pLeaf)"
+            if ($cmd) { $det = "$leaf (parent $pLeaf): $cmd" }
+            $targets = @()
+            if ($ent) { $targets += $ent }
+            $hE = & $hostEnt
+            if ($hE) { $targets += $hE }
+            foreach ($t in $targets) {
+                $step = & $mkStep 'execution' (& $fmtT $et) $src '' '' 'T1059' $det $false
+                $null = $t.Steps.Add($step)
+            }
+            if (-not $procAliasSeen.ContainsKey($leaf)) { $procAliasSeen[$leaf] = $true }
+            if ($ent -and -not $aliasEnt.ContainsKey($leaf)) { $aliasEnt[$leaf] = $ent.Key }
+        }
+    }
+    foreach ($r in @(Import-CaseCsv 'prefetch_parsed')) {
+        $leaf = ("$($r.ExecutableName)").Trim().ToLower()
+        if ($leaf -and $leaf -notmatch '\.') { $leaf = "$leaf.exe" }
+        if (-not $leaf -or -not $aliasEnt.ContainsKey($leaf)) { continue }
+        $ent = $ents[$aliasEnt[$leaf]]
+        if (-not $ent) { continue }
+        $et = Get-InvariantDate "$($r.LastRun)"
+        $step = & $mkStep 'execution' (& $fmtT $et) 'prefetch_parsed' '' '' 'T1124' "prefetch: $leaf ran (LastRun evidence)" $false
+        # prefetch is host-scoped telemetry: the run lands on the account entity AND the host
+        $null = $ent.Steps.Add($step)
+        $hE = & $hostEnt
+        if ($hE -and $hE -ne $ent) { $null = $hE.Steps.Add($step) }
+    }
+    foreach ($r in @(Import-CaseCsv 'sysmon_network')) {
+        $ent = & $resAcct '' '' "$($r.User)"
+        if (-not $ent) {
+            $leaf = ''
+            try { $leaf = (Split-Path "$($r.Image)" -Leaf).ToLower() } catch { }
+            if ($leaf -and $aliasEnt.ContainsKey($leaf)) { $ent = $ents[$aliasEnt[$leaf]] }
+        }
+        if (-not $ent) { continue }
+        $et = Get-InvariantDate "$($r.Time)"
+        $step = & $mkStep 'network' (& $fmtT $et) 'sysmon_network' '' '' 'T1071' "network connect to $($r.DestIp):$($r.DestPort)" $false
+        # network telemetry is host-scoped: it always lands on the host entity too
+        $null = $ent.Steps.Add($step)
+        $hE = & $hostEnt
+        if ($hE -and $hE -ne $ent) { $null = $hE.Steps.Add($step) }
+    }
+    foreach ($r in @(Import-CaseCsv 'security_share_access')) {
+        $ent = & $resAcct "$($r.Account)" "$($r.LogonId)" ''
+        if (-not $ent) { continue }
+        $et = Get-InvariantDate "$($r.Time)"
+        $step = & $mkStep 'lateral' (& $fmtT $et) 'security_share_access' '' '' 'T1021' "accessed share $($r.ShareName)" $false
+        $null = $ent.Steps.Add($step)
+    }
+    foreach ($r in @(Import-CaseCsv 'security_task_install')) {
+        $ent = & $resAcct "$($r.Account)" '' ''
+        if (-not $ent) { continue }
+        $et = Get-InvariantDate "$($r.Time)"
+        $step = & $mkStep 'persistence' (& $fmtT $et) 'security_task_install' '' '' 'T1053.005' "scheduled task $($r.TaskName) created" $false
+        $null = $ent.Steps.Add($step)
+    }
+    foreach ($r in @(Import-CaseCsv 'autoruns_runkeys')) {
+        $ent = & $resAcct '' '' "$($r.User)"
+        if (-not $ent) { continue }
+        $step = & $mkStep 'persistence' '' 'autoruns_runkeys' '' '' 'T1547.001' "autostart entry '$($r.Name)' at $($r.Location)" $false
+        $null = $ent.Steps.Add($step)
+    }
+    foreach ($r in @(Import-CaseCsv 'system_new_services')) {
+        $hE = & $hostEnt
+        if (-not $hE) { continue }
+        $et = Get-InvariantDate "$($r.Time)"
+        $step = & $mkStep 'persistence' (& $fmtT $et) 'system_new_services' '' '' 'T1543.003' "service $($r.Service) installed" $false
+        $null = $hE.Steps.Add($step)
+    }
+
+    # ---- windows, score, emit ----
+    $out = New-Object System.Collections.Generic.List[object]
+    $built = @()
+    foreach ($ent in $ents.Values) {
+        if ($ent.Seeds.Count -eq 0) { continue }
+        $seedTimes = @($ent.Seeds | ForEach-Object { Get-InvariantDate "$($_.Time)" } | Where-Object { $_ -ne [datetime]::MinValue })
+        $w0 = [datetime]::MinValue; $w1 = [datetime]::MinValue
+        if ($seedTimes.Count -gt 0) {
+            $w0 = ($seedTimes | Measure-Object -Minimum).Minimum.AddMinutes(-15)
+            $w1 = ($seedTimes | Measure-Object -Maximum).Maximum.AddMinutes(90)
+        }
+        $kept = @()
+        foreach ($s in $ent.Steps.ToArray()) {
+            $t = Get-InvariantDate "$($s.Time)"
+            if ($t -ne [datetime]::MinValue -and $seedTimes.Count -gt 0 -and ($t -lt $w0 -or $t -gt $w1)) { continue }
+            $kept += $s
+        }
+        $seen = @{}
+        $dedup = @()
+        foreach ($s in $kept) { $k = "$($s.Source)|$($s.Time)|$($s.Detail)"; if ($seen.ContainsKey($k)) { continue }; $seen[$k] = $true; $dedup += $s }
+        if ($dedup.Count -gt 60) { $dedup = @($dedup | Select-Object -First 60) }
+        $rows = @($dedup | Sort-Object @{e = { $rank["$($_.Stage)"] } }, @{e = { if ("$($_.Time)") { "$($_.Time)" } else { '9999' } } })
+        $rows = @($rows + @($ent.Seeds.ToArray() | Sort-Object @{e = { "$($_.Time)" } }))
+        if ($rows.Count -lt 2) { continue }
+        $srcN = @($rows | ForEach-Object { "$($_.Source)" } | Sort-Object -Unique).Count
+        $score = if ($ent.Hi -or $srcN -ge 3) { 3 } else { 2 }
+        $techPath = (@($ent.Tech.ToArray() | Sort-Object -Unique) -join ' -> ')
+        $built += [pscustomobject]@{ Ent = $ent; Rows = $rows; Score = $score; SrcN = $srcN; TechPath = $techPath }
+    }
+    $built = @($built | Sort-Object @{e = { $_.Score } }, @{e = { $_.Rows.Count } } -Descending | Select-Object -First 40)
+    for ($i = 0; $i -lt $built.Count; $i++) {
+        $b = $built[$i]
+        $cid = "AC$($i + 1)"
+        foreach ($row in $b.Rows) {
+            $null = $out.Add([pscustomobject]@{ ChainId = $cid; Entity = $b.Ent.Display; EntityKind = $b.Ent.Kind; Stage = "$($row.Stage)"; Time = "$($row.Time)"; Source = "$($row.Source)"; Rule = "$($row.Rule)"; Message = "$($row.Message)"; Technique = "$($row.Technique)"; Detail = "$($row.Detail)"; Score = $b.Score; Sources = $b.SrcN; StepCount = $b.Rows.Count; TechniquePath = $b.TechPath })
+        }
+    }
+    Save-Rows -Name 'attack_chains' -Rows $out.ToArray()
+    Write-CaseLog "    attack chains: $($built.Count) chain(s), $($out.Count) row(s) -> csv\derived\attack_chains.csv" 'Gray'
+}
+
 function New-HuntFindings {
     # Hunt techniques ported from Velociraptor-style detection logic + APT TTPs.
     # Findings feed the report, entity correlation and (R1-R4) the verdict.
@@ -13544,6 +13841,7 @@ function Get-CompromiseVerdict {
     $beacons = Import-CaseCsv 'beacon_candidates'
     $dnsBeacons = Import-CaseCsv 'dns_beacon_candidates'
     $lol = Import-CaseCsv 'loldrivers_hits'
+    $chains = Import-CaseCsv 'attack_chains'   # v7.0: correlated attack chains (floor 2/3)
     $usnBursts = Import-CaseCsv 'usn_write_bursts'
     $asep = Import-CaseCsv 'asep_sweep'
     $memMf = Import-CaseCsv 'memory_malfind'
@@ -13663,6 +13961,12 @@ function Get-CompromiseVerdict {
     Add-Signal 'C2 beaconing - highly regular callbacks' 3 $beaconHi (($beacons | Where-Object { "$($_.Severity)" -match '^high$' } | Select-Object -First 3 | ForEach-Object { "$($_.Process) -> $($_.RemoteIp):$($_.Port) every ~$($_.MedianIntervalSec)s" }) -join '; ')
     Add-Signal 'C2 DNS beaconing - highly regular domain queries' 3 $dnsHi (($dnsBeacons | Where-Object { "$($_.Severity)" -match '^high$' } | Select-Object -First 3 | ForEach-Object { "$($_.Process) -> $($_.Domain) every ~$($_.MedianIntervalSec)s" }) -join '; ')
     Add-Signal 'Known-malicious driver on disk (LOLDrivers)' 2 $lolMal (($lol | Where-Object { $_.Status -eq 'malicious' } | Select-Object -First 3 | ForEach-Object { "$($_.Name): $($_.Path)" }) -join '; ')
+    # v7.0: attack chains - multiple flagged steps forming one entity timeline (floor 3 when
+    # the chain itself is scored 3 = high seed or >=3 sources; floor 2 for the rest)
+    $chain3 = @($chains | Where-Object { "$($_.ChainId)" -and "$($_.Score)" -eq '3' })
+    $chain2 = @($chains | Where-Object { "$($_.ChainId)" -and "$($_.Score)" -eq '2' })
+    Add-Signal 'Correlated attack chain (multi-step entity timeline)' 3 $chain3.Count (($chain3 | Group-Object ChainId | Select-Object -First 3 | ForEach-Object { "$($_.Group[0].Entity): $($_.Count) step(s)" }) -join '; ')
+    Add-Signal 'Correlated attack chain (multi-step entity timeline)' 2 $chain2.Count (($chain2 | Group-Object ChainId | Select-Object -First 3 | ForEach-Object { "$($_.Group[0].Entity): $($_.Count) step(s)" }) -join '; ')
     Add-Signal 'Security posture gaps' 1 @($postureBad).Count (($postureBad | ForEach-Object { "$($_.Check): $($_.Detail)" }) -join '; ') # v2.64: was $_.Setting - that column never existed, the detail lost the check name
     Add-Signal 'Credential material exposure' 2 @($credMed).Count (($credMed | Select-Object -First 3 | ForEach-Object { "$($_.Item): $($_.Detail)" }) -join '; ')
     # v2.70: the name reports WHICH fired - "Hunt techniques (N fired)" where N is the count of
@@ -13858,6 +14162,7 @@ function Get-CompromiseVerdict {
     Add-Cov 'JumpLists' (Test-CaseCsv 'jumplist_parsed') 2
     Add-Cov 'Session attribution + process lineage' ((Test-CaseCsv 'session_activity') -or (Test-CaseCsv 'process_chains')) 2
     Add-Cov 'Session stories (per-session narrative)' (Test-CaseCsv 'session_stories') 1
+    Add-Cov 'Attack chains (correlated timelines)' (Test-CaseCsv 'attack_chains') 1
     Add-Cov 'Host extras (WER/StartupInfo/QuickAssist/GPO)' ((Test-CaseCsv 'wer_reports') -or (Test-CaseCsv 'startup_info')) 2
     $iocsLoaded = $false
     try { $iocsLoaded = ($null -ne (Get-IocList)) } catch { }
@@ -14482,6 +14787,7 @@ function Invoke-RegenerateOutputs {
     & $rgStep 'srum egress totals' 'New-SrumAppTotals' { New-SrumAppTotals }
     & $rgStep 'hunt findings' 'New-HuntFindings' { New-HuntFindings }
     & $rgStep 'temporal correlation' 'New-TCorr' { New-TCorr }
+    & $rgStep 'attack chains' 'New-AttackChains' { New-AttackChains }
     & $rgStep 'IOC xref' 'New-IocHits' { New-IocHits }
     & $rgStep 'IOC export' 'New-CaseIocExport' { New-CaseIocExport }
     & $rgStep 'entity correlation' 'New-EntityCorrelation' { New-EntityCorrelation }

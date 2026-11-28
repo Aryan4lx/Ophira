@@ -124,7 +124,7 @@ Check 'no first-session chip on later sessions' (-not ("$($jsmith2.Chips)" -matc
 Check 'wiring: regen step' ($script:src -match [regex]::Escape("& `$rgStep 'session stories' 'New-SessionStories' { New-SessionStories }"))
 Check 'wiring: CsvCatMap derived' ($script:src -match "'session_stories' = 'derived'")
 Check 'wiring: report section anchor' ($script:src -match [regex]::Escape("<a name='sessions'></a><h2>Session stories</h2>"))
-Check 'wiring: nav entry' ($script:src -match "'logons','sessions','useract'")
+Check 'wiring: nav entry' ($script:src -match "'logons','sessions','chains','useract'")
 Check 'wiring: coverage row' ($script:src -match "Add-Cov 'Session stories \(per-session narrative\)' \(Test-CaseCsv 'session_stories'\) 1")
 Check 'wiring: fleet harvest + fleet section' ($script:src -match 'session_stories\.csv' -and $script:src -match [regex]::Escape('<h2>Session stories across hosts (per-session narratives)</h2>'))
 Check 'wiring: collector lifecycle EIDs' ($script:src -match [regex]::Escape('1102, 4634, 4647, 4800, 4801, 4778, 4779)'))
