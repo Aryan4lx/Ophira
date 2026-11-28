@@ -6490,6 +6490,27 @@ function Split-TagList {
     return @([regex]::Split("$s", '[^A-Za-z0-9.\-]+') | Where-Object { $_ -and $_.Length -gt 1 })
 }
 
+function Get-AttackTacticMap {
+    # v7.0 S6: technique -> tactic (Sigma abbreviation, rendered by Get-TacticLabel) for the
+    # ATT&CK technique chips. Only techniques the toolkit itself emits are mapped - an
+    # unmapped technique renders under 'Other' instead of guessing.
+    @{
+        'T1003' = 'CredAccess'; 'T1003.001' = 'CredAccess'; 'T1003.002' = 'CredAccess'; 'T1003.003' = 'CredAccess'; 'T1003.006' = 'CredAccess'
+        'T1006' = 'Disc'; 'T1021' = 'LatMov'; 'T1021.001' = 'LatMov'; 'T1021.002' = 'LatMov'; 'T1021.003' = 'LatMov'; 'T1021.006' = 'LatMov'
+        'T1036' = 'DefEvade'; 'T1036.003' = 'DefEvade'; 'T1036.005' = 'DefEvade'
+        'T1041' = 'Exfil'; 'T1047' = 'Exec'; 'T1053.003' = 'Persis'; 'T1053.005' = 'Persis'
+        'T1055' = 'DefEvade'; 'T1055.012' = 'DefEvade'; 'T1059' = 'Exec'; 'T1070.006' = 'DefEvade'
+        'T1071' = 'C2'; 'T1071.004' = 'C2'; 'T1078' = 'DefEvade'; 'T1087' = 'Disc'
+        'T1091' = 'LatMov'; 'T1095' = 'C2'; 'T1098.004' = 'Persis'; 'T1110.003' = 'CredAccess'
+        'T1112' = 'DefEvade'; 'T1124' = 'Disc'; 'T1190' = 'InitAccess'; 'T1197' = 'DefEvade'
+        'T1203' = 'Exec'; 'T1204' = 'Exec'; 'T1218' = 'DefEvade'; 'T1219' = 'C2'
+        'T1505.003' = 'Persis'; 'T1543.003' = 'Persis'; 'T1546.003' = 'Persis'; 'T1547.001' = 'Persis'
+        'T1548.002' = 'PrivEsc'; 'T1553.002' = 'DefEvade'; 'T1557' = 'CredAccess'
+        'T1558' = 'CredAccess'; 'T1558.003' = 'CredAccess'; 'T1558.004' = 'CredAccess'
+        'T1562.001' = 'DefEvade'; 'T1564.004' = 'DefEvade'; 'T1572' = 'C2'; 'T1574.002' = 'DefEvade'
+    }
+}
+
 function Test-SigmaSelfNoise {
     # v2.55: a Sigma row is self-noise when it fired on Ophira's own collection activity -
     # our PIDs (captured at collection start) or our kit/case paths in the event text.
@@ -7764,6 +7785,37 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
         $null = $sb.AppendLine("</div>")
     } else {
         $null = $sb.AppendLine("<div class='meta'>No medium+ severity Sigma alerts in the analyzed window.</div>")
+    }
+
+    # ---------- v7.0 S6: technique chips (hunt rules + attack chains) ----------
+    $techChips = @{}
+    foreach ($hr in $huntRows) {
+        foreach ($tv in @(Split-TagList "$($hr.Attck)")) {
+            if ("$tv" -notmatch '^T\d{4}(\.\d{3})?$') { continue }
+            if (-not $techChips.ContainsKey($tv)) { $techChips[$tv] = 0 }
+            $techChips[$tv]++
+        }
+    }
+    foreach ($ac in $attackChains) {
+        foreach ($tv in @(Split-TagList "$($ac.TechniquePath)")) {
+            if ("$tv" -notmatch '^T\d{4}(\.\d{3})?$') { continue }
+            if (-not $techChips.ContainsKey($tv)) { $techChips[$tv] = 0 }
+            $techChips[$tv]++
+        }
+    }
+    if ($techChips.Count -gt 0) {
+        $tacMap = Get-AttackTacticMap
+        $byTac = @{}
+        foreach ($tv in ($techChips.Keys | Sort-Object)) {
+            $tac = "$($tacMap[$tv])"; if (-not "$tac") { $tac = 'Other' }
+            if (-not $byTac.ContainsKey($tac)) { $byTac[$tac] = New-Object System.Collections.Generic.List[string] }
+            $null = $byTac[$tac].Add($tv)
+        }
+        $null = $sb.AppendLine("<h3>Techniques observed (hunt rules + chains)</h3>")
+        foreach ($tk in ($byTac.Keys | Sort-Object)) {
+            $chipHtml = foreach ($tv in @($byTac[$tk])) { "<span class='chip' title='$($techChips[$tv]) finding(s)'>$tv</span>" }
+            $null = $sb.AppendLine("<div class='meta' style='margin:2px 0'><b>$(ConvertTo-HtmlEsc (Get-TacticLabel $tk)):</b> $(@($chipHtml) -join ' ')</div>")
+        }
     }
 
     # ---------- YARA ----------

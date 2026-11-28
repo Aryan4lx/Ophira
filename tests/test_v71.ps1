@@ -295,5 +295,23 @@ Check 'T2.9f coverage row' ($script:src -match [regex]::Escape("'Attack chains")
 Check 'T2.9g nav anchor chains' ($script:src -match [regex]::Escape("<a name='chains'>"))
 Check 'T2.9h desc map entry' ($script:src -match "'attack_chains'\s*=\s*'")
 
+Write-Host '== S6 ATT&CK tactic strip ==' -ForegroundColor Cyan
+$hasTacMap = $true
+try { . ([ScriptBlock]::Create((Get-Fn 'Get-AttackTacticMap'))) } catch { $hasTacMap = $false }
+if (-not $hasTacMap) { Check 'T3.1a Get-AttackTacticMap exists' $false } else {
+    $tacMap = Get-AttackTacticMap
+    Check 'T3.1a Get-AttackTacticMap exists' ($null -ne $tacMap)
+    Check 'T3.1b T1003.001 -> CredAccess' ("$($tacMap['T1003.001'])" -eq 'CredAccess')
+    Check 'T3.1c T1059 -> Exec' ("$($tacMap['T1059'])" -eq 'Exec')
+    Check 'T3.1d T1071 -> C2' ("$($tacMap['T1071'])" -eq 'C2')
+    Check 'T3.1e T1547.001 -> Persis' ("$($tacMap['T1547.001'])" -eq 'Persis')
+    Check 'T3.1f unknown technique -> empty (honest skip)' ("$($tacMap['T9999.999'])" -eq '')
+}
+Check 'T3.2a strip heading present' ($script:src -match [regex]::Escape('Techniques observed'))
+Check 'T3.2b chips rendered via house chip class' ($script:src -match "<span class='chip'>")
+Check 'T3.2c zero-hit hides the strip' ($script:src -match '\$techChips\.Count -gt 0')
+Check 'T3.2d hunt findings feed the strip' ($script:src -match '\$hr\.Attck')
+Check 'T3.2e chains feed the strip' ($script:src -match '\$ac\.TechniquePath')
+
 Write-Host ''
 if ($script:fail -gt 0) { Write-Host "test_v71: $($script:fail) FAILURE(S)" -ForegroundColor Red; exit 1 } else { Write-Host 'test_v71: ALL PASS' -ForegroundColor Green }

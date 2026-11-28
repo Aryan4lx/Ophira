@@ -20,7 +20,7 @@ function Check([string]$label, [bool]$ok) {
 $stamp = Get-Date -Format 'HHmmss'
 function New-Csv { param($Path, [string[]]$Header, [string[]]$Lines) ($Header + $Lines) | Set-Content -LiteralPath $Path -Encoding UTF8 }
 
-foreach ($n in @('Import-CaseCsv', 'ConvertTo-SafeInt', 'ConvertTo-SafeDbl', 'Get-IpCloudClass', 'Get-TriageLeads', 'New-ClipCell', 'New-VtLink', 'Split-TagList', 'Get-TacticLabel', 'New-HtmlReport')) {
+foreach ($n in @('Import-CaseCsv', 'ConvertTo-SafeInt', 'ConvertTo-SafeDbl', 'Get-IpCloudClass', 'Get-TriageLeads', 'New-ClipCell', 'New-VtLink', 'Split-TagList', 'Get-TacticLabel', 'Get-AttackTacticMap', 'New-HtmlReport')) {
     $m = [regex]::Match($src, "(?s)function $n \{.*?\r?\n\}")
     if (-not $m.Success) { throw "extract failed: $n" }
     Invoke-Expression $m.Value

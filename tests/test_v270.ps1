@@ -247,7 +247,7 @@ Check "task5 static: focus scan excludes the leads report artifact" ($src -match
 # Full-report harness (test_v266/test_v268 pattern): the real New-HtmlReport renders a
 # hand-built fixture verdict in a temp case dir; assertions run on the banner HTML.
 . (Join-Path $PSScriptRoot '_casehelpers.ps1')
-foreach ($n2 in @('ConvertTo-SafeInt', 'ConvertTo-SafeDbl', 'Get-IpCloudClass', 'Get-TriageLeads', 'Import-CaseCsv', 'New-VtLink', 'Split-TagList', 'Get-TacticLabel', 'New-HtmlReport')) {
+foreach ($n2 in @('ConvertTo-SafeInt', 'ConvertTo-SafeDbl', 'Get-IpCloudClass', 'Get-TriageLeads', 'Import-CaseCsv', 'New-VtLink', 'Split-TagList', 'Get-TacticLabel', 'Get-AttackTacticMap', 'New-HtmlReport')) {
     $m2 = [regex]::Match($src, "(?s)function $n2 \{.*?\r?\n\}")
     if (-not $m2.Success) { throw "render extract failed: $n2" }
     Invoke-Expression $m2.Value
