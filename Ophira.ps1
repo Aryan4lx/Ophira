@@ -9717,6 +9717,8 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
     $alsoIn += "$(ConvertTo-CaseFileLink (Join-Path $CsvDir (Get-CaseCsvPath 'supertimeline')) "csv\$(Get-CaseCsvPath 'supertimeline')") (MASTER chronology - every artifact, filter by time)"
     $alsoIn += "$(ConvertTo-CaseFileLink (Join-Path $caseRoot 'csv\evtx_ecmd') 'csv\evtx_ecmd\') (full event-log CSVs for deep-dives, when EvtxECmd ran in Parse mode)"
     $alsoIn += "$(ConvertTo-CaseFileLink (Join-Path $caseRoot 'siem_export.ndjson') 'siem_export.ndjson') (Splunk/Elastic-ready records)"
+    $alsoIn += "$(ConvertTo-CaseFileLink (Join-Path $caseRoot 'l2t_timeline.csv') 'l2t_timeline.csv') (log2timeline-format chronology for Timeline Explorer / plaso import)"
+    $alsoIn += "$(ConvertTo-CaseFileLink (Join-Path $caseRoot 'ioc_package.csv') 'ioc_package.csv') (flat indicator package - hunt findings, IoC hits and driver blocklist matches for threat-intel ingestion)"
     $alsoIn += "$(ConvertTo-CaseFileLink (Join-Path $caseRoot 'case_draft.txt') 'case_draft.txt') (auto-written executive draft - edit into your report)"
     $alsoIn += "$(ConvertTo-CaseFileLink (Join-Path $caseRoot 'verdict.json') 'verdict.json')"
     $alsoIn += "$(ConvertTo-CaseFileLink (Join-Path $caseRoot 'attack_layer.json') 'attack_layer.json') (MITRE ATT&amp;CK Navigator layer - load at navigator.mitre.org)"
@@ -13769,6 +13771,41 @@ function New-SiemExport {
     Write-CaseLog "    siem export: $($lines.Count) records -> siem_export.ndjson" 'DarkGray'
 }
 
+function New-ExportPack {
+    # v7.0 S5: analyst hand-off exports beside siem_export.ndjson - the master
+    # timeline as a log2timeline-format CSV (Timeline Explorer / plaso import)
+    # and a flat indicator package (ioc_package.csv) for threat-intel ingestion.
+    $l2t = New-Object System.Collections.Generic.List[object]
+    foreach ($r in (Import-CaseCsv 'supertimeline')) {
+        $d = Get-InvariantDate "$($r.Timestamp)"
+        $dStr = ''; $tStr = ''
+        if ($d -ne [datetime]::MinValue) { $dStr = $d.ToString('yyyy-MM-dd'); $tStr = $d.ToString('HH:mm:ss') } else { $tStr = "$($r.Timestamp)" }
+        $null = $l2t.Add([pscustomobject]@{
+            date = $dStr; time = $tStr; tz = 'UTC'; MACB = 'M'
+            source = "$($r.Type)"; sourcetype = "$($r.Source)"; type = "$($r.Type)"
+            user = "$($r.Actor)"; host = "$Computer"; short = ''; desc = "$($r.Detail)"
+            version = '2'; filename = ''; inode = ''; notes = ''; format = ''; extra = "$($r.Entity)"
+        })
+    }
+    $ioc = New-Object System.Collections.Generic.List[object]
+    foreach ($h in (Import-CaseCsv 'hunt_findings')) {
+        if (@('high', 'medium', 'critical') -notcontains "$($h.Severity)") { continue }
+        $null = $ioc.Add([pscustomobject]@{ Type = 'hunt'; Indicator = "$($h.Entity)"; Severity = "$($h.Severity)"; Source = "$($h.Rule)"; Detail = "$($h.Evidence)"; Time = "$($h.EvidenceTime)" })
+    }
+    foreach ($h in (@(Import-CaseCsv 'flash_ioc_hits') + @(Import-CaseCsv 'ioc_hits_amcache') + @(Import-CaseCsv 'ioc_hits_browser'))) {
+        $dtl = if ("$($h.Application)") { "$($h.Application)" } else { "$($h.URL)" }
+        $null = $ioc.Add([pscustomobject]@{ Type = 'ioc_hit'; Indicator = "$($h.Indicator)"; Severity = 'high'; Source = "$($h.Where)"; Detail = $dtl; Time = '' })
+    }
+    foreach ($l in (Import-CaseCsv 'loldrivers_hits')) {
+        $sev = if ("$($l.Status)" -eq 'malicious') { 'high' } else { 'medium' }
+        $null = $ioc.Add([pscustomobject]@{ Type = 'loldriver'; Indicator = "$($l.SHA256)"; Severity = $sev; Source = "$($l.Name) ($($l.Path))"; Detail = "$($l.DisplayName)"; Time = '' })
+    }
+    if ($l2t.Count -gt 0) { $l2t | Export-Csv -LiteralPath (Join-Path $CaseDir 'l2t_timeline.csv') -NoTypeInformation -Encoding UTF8 }
+    if ($ioc.Count -gt 0) { $ioc | Export-Csv -LiteralPath (Join-Path $CaseDir 'ioc_package.csv') -NoTypeInformation -Encoding UTF8 }
+    if (($l2t.Count -gt 0) -or ($ioc.Count -gt 0)) { Write-CaseLog "    export pack: $($l2t.Count) timeline row(s) -> l2t_timeline.csv, $($ioc.Count) indicator(s) -> ioc_package.csv" 'DarkGray' }
+    return [pscustomobject]@{ L2t = $l2t.ToArray(); Ioc = $ioc.ToArray() }
+}
+
 function New-AttackLayer {
     # MITRE ATT&CK Navigator layer (https://navigator.mitre.org) from hayabusa MitreTags
     $tech = @{}
@@ -14996,6 +15033,11 @@ function Invoke-RegenerateOutputs {
         New-AttackLayer
         $p = Join-Path $CaseDir 'attack_layer.json'
         $rgInfo['note'] = if ((Test-Path -LiteralPath $p) -and ((Get-Item -LiteralPath $p -ErrorAction SilentlyContinue).LastWriteTime -ge $rgStart)) { 'attack_layer.json' } else { '(no techniques)' }
+    }
+    # v7.0 S5: analyst hand-off exports (l2t timeline CSV + indicator package)
+    & $rgStep 'export pack' 'New-ExportPack' {
+        New-ExportPack | Out-Null
+        $rgInfo['note'] = if ((Test-Path -LiteralPath (Join-Path $CaseDir 'ioc_package.csv')) -and ((Get-Item -LiteralPath (Join-Path $CaseDir 'ioc_package.csv') -ErrorAction SilentlyContinue).LastWriteTime -ge $rgStart)) { 'l2t_timeline.csv + ioc_package.csv' } else { '(no records)' }
     }
     & $rgStep 'report' 'New-HtmlReport' {
         New-HtmlReport | Out-Null

@@ -357,5 +357,50 @@ if (-not $hasDelta) { Check 'T4.0 Invoke-DeltaCompare exists' $false } else {
 }
 Check 'T4.6 delta wiring: auth/usb/defender sources in Invoke-DeltaCompare' ($script:src -match "'security_auth_events'" -and $script:src -match "'usb_devices'" -and $script:src -match "'defender_status'")
 
+Write-Host '== S5 analyst export pack ==' -ForegroundColor Cyan
+$hasExport = $true
+try { . ([ScriptBlock]::Create((Get-Fn 'New-ExportPack'))) } catch { $hasExport = $false }
+if (-not $hasExport) { Check 'T5.0 New-ExportPack exists' $false } else {
+    $script:caseCsv = @{
+        'supertimeline' = @(
+            [pscustomobject]@{ Timestamp = "$T 16:00:00"; Source = 'security_events'; Type = '4688'; Actor = 'jsmith'; Entity = 'implant.exe'; Detail = 'process created' }
+            [pscustomobject]@{ Timestamp = "$T 17:30:00"; Source = 'beacon_candidates'; Type = 'beacon'; Actor = 'implant.exe'; Entity = 'implant.exe'; Detail = '9.9.9.9:80 every 60s' }
+        )
+        'hunt_findings' = @(
+            [pscustomobject]@{ Found = "$T 10:00:00"; Rule = 'R64 LSASS dump'; Severity = 'high'; Entity = 'evil.exe'; Attck = 'T1003.001'; Evidence = 'lsass.dmp created'; EvidenceTime = "$T 09:59:00" }
+            [pscustomobject]@{ Found = "$T 10:01:00"; Rule = 'R62 wrong parent'; Severity = 'medium'; Entity = 'svchost.exe'; Attck = 'T1036.005'; Evidence = 'parent outside System32'; EvidenceTime = "$T 10:00:30" }
+            [pscustomobject]@{ Found = "$T 10:02:00"; Rule = 'R71 susp TLD'; Severity = 'info'; Entity = 'x.xyz'; Attck = 'T1071.004'; Evidence = 'abuse TLD'; EvidenceTime = "$T 10:02:00" }
+        )
+        'flash_ioc_hits' = @([pscustomobject]@{ Type = 'hash'; Indicator = 'deadbeef'; Where = 'amcache'; Application = 'implant.exe' })
+        'loldrivers_hits' = @(
+            [pscustomobject]@{ Status = 'malicious'; Name = 'evil.sys'; DisplayName = 'Evil Driver'; Path = 'C:\Windows\System32\drivers\evil.sys'; SHA256 = 'aa11' }
+            [pscustomobject]@{ Status = 'vulnerable'; Name = 'old.sys'; DisplayName = 'Old Driver'; Path = 'C:\Windows\System32\drivers\old.sys'; SHA256 = 'bb22' }
+        )
+    }
+    $expDir = Join-Path $env:TEMP "ophira_v71_exp_$PID"
+    New-Item -ItemType Directory -Path $expDir -Force | Out-Null
+    $script:CaseDir = $expDir
+    $pack = New-ExportPack
+    $l2t = @($pack.L2t)
+    Check 'T5.1 l2t rows have the 17 classic l2t columns' ($l2t.Count -gt 0 -and @('date', 'time', 'tz', 'MACB', 'source', 'sourcetype', 'type', 'user', 'host', 'short', 'desc', 'version', 'filename', 'inode', 'notes', 'format', 'extra').Where({ -not ($l2t[0].PSObject.Properties.Name -contains $_) }).Count -eq 0)
+    $r0 = $l2t[0]
+    Check 'T5.2 supertimeline row mapped (date/time split, desc=Detail, user=Actor)' ("$($r0.date)" -eq $T -and "$($r0.time)" -eq '16:00:00' -and "$($r0.desc)" -match 'process created' -and "$($r0.user)" -eq 'jsmith')
+    Check 'T5.3 both timeline rows exported' ($l2t.Count -eq 2)
+    $ioc = @($pack.Ioc)
+    $huntIoc = @($ioc | Where-Object { "$($_.Type)" -eq 'hunt' })
+    Check 'T5.4 hunt findings high+medium in, info out' ($huntIoc.Count -eq 2 -and @($ioc | Where-Object { "$($_.Indicator)" -eq 'x.xyz' }).Count -eq 0)
+    Check 'T5.5 hunt row fields (Indicator=Entity, Severity, Time=EvidenceTime)' (@($huntIoc | Where-Object { "$($_.Indicator)" -eq 'evil.exe' -and "$($_.Severity)" -eq 'high' -and "$($_.Time)" -eq "$T 09:59:00" }).Count -eq 1)
+    $hitIoc = @($ioc | Where-Object { "$($_.Type)" -eq 'ioc_hit' })
+    Check 'T5.6 flash_ioc_hits included' ($hitIoc.Count -eq 1 -and "$($hitIoc[0].Indicator)" -eq 'deadbeef')
+    $lolIoc = @($ioc | Where-Object { "$($_.Type)" -eq 'loldriver' })
+    Check 'T5.7 loldrivers: malicious->high, vulnerable->medium' ($lolIoc.Count -eq 2 -and @($lolIoc | Where-Object { "$($_.Severity)" -eq 'high' -and "$($_.Indicator)" -eq 'aa11' }).Count -eq 1 -and @($lolIoc | Where-Object { "$($_.Severity)" -eq 'medium' }).Count -eq 1)
+    Check 'T5.8 files written to the case root' ((Test-Path (Join-Path $expDir 'l2t_timeline.csv')) -and (Test-Path (Join-Path $expDir 'ioc_package.csv')))
+    Check 'T5.9 l2t file header is the classic 17-column list' (((Get-Content (Join-Path $expDir 'l2t_timeline.csv') -TotalCount 1) -replace '"', '') -match '^date,time,tz,MACB,source,sourcetype,type,user,host,short,desc,version,filename,inode,notes,format,extra$')
+    $script:caseCsv = @{ 'supertimeline' = @() }
+    $empty = New-ExportPack
+    Check 'T5.10 empty supertimeline -> no crash, empty pack' (@($empty.L2t).Count -eq 0)
+}
+Check 'T5.11 wiring: regen step + case-root export names + report link' ($script:src -match "'export pack'" -and $script:src -match 'l2t_timeline\.csv' -and $script:src -match 'ioc_package\.csv' -and $script:src -match 'l2t_timeline\.csv.*Timeline Explorer|log2timeline-format')
+
 Write-Host ''
 if ($script:fail -gt 0) { Write-Host "test_v71: $($script:fail) FAILURE(S)" -ForegroundColor Red; exit 1 } else { Write-Host 'test_v71: ALL PASS' -ForegroundColor Green }
