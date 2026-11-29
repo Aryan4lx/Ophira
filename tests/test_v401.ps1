@@ -52,8 +52,14 @@ if ($m34.Success) {
     $ok = $true
     try { & ([ScriptBlock]::Create($m34.Groups[1].Value)) } catch { $ok = $false; Write-Host "  module threw: $($_.Exception.Message)" -ForegroundColor Red }
     Check 'M-4 module Run does not throw on workgroup host' $ok
-    Check 'M-5 workgroup degrade leaves rows empty' (@($script:saved['adidns_records']).Count -eq 0)
-    Check 'M-6 workgroup degrade logs an honest skip' (@($script:logs | Where-Object { $_ -match 'ADIDNS audit skipped|no dnsNode records|dnsNode record name' }).Count -ge 1)
+    $onDomain = $false
+    try { $onDomain = [bool](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).PartOfDomain } catch { }
+    if (-not $onDomain) {
+        Check 'M-5 workgroup degrade leaves rows empty' (@($script:saved['adidns_records']).Count -eq 0)
+        Check 'M-6 workgroup degrade logs an honest skip' (@($script:logs | Where-Object { $_ -match 'ADIDNS audit skipped|no dnsNode records|dnsNode record name' }).Count -ge 1)
+    } else {
+        Write-Host '  SKIP M-5/M-6: domain-joined host - LDAP may legitimately return rows (reviewer P3-4)' -ForegroundColor Yellow
+    }
 }
 
 # ================= R77: ADIDNS poison records =================

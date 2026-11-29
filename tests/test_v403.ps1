@@ -77,6 +77,12 @@ Check 'R79-8 domain-qualified account fires with short entity' (@($r79 | Where-O
 Check 'R79-9 evidence names the window breadth' (@($r79 | Where-Object { "$($_.Evidence)" -match '16 distinct services' }).Count -ge 1)
 Check 'R79-10 trace line present' (@($script:logs | Where-Object { $_ -match 'R79 Per-account SPN sweep' }).Count -ge 1)
 
+# perf-guard pin (reviewer P2-2): cheap overall-distinct pre-check must precede the quadratic walk
+$i79loop = $script:src.IndexOf('foreach ($r79k in @($r79By.Keys))')
+$i79uniq = $script:src.IndexOf('Sort-Object -Unique', $i79loop)
+$i79walk = $script:src.IndexOf('for ($r79i = 0; $r79i -lt $r79ev.Count', $i79loop)
+Check 'R79-12 distinct-Svc pre-check precedes the quadratic walk' ($i79loop -ge 0 -and $i79uniq -gt $i79loop -and $i79walk -gt $i79uniq)
+
 Reset-Fixtures
 $script:logs.Clear()
 $allF2 = Invoke-Hunt

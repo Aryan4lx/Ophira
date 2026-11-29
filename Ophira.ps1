@@ -1824,7 +1824,7 @@ function New-FleetCampaigns {
             for ($j = $i + 1; $j -lt [Math]::Min($hs2.Count, 20); $j++) {
                 $ta = "$($acctMap[$u][$hs2[$i]])"; $tb = "$($acctMap[$u][$hs2[$j]])"
                 $tmin = $ta; $tmax = $ta
-                if ($tb) { if (-not $tmin -or $tb -lt $tmin) { $tmin = $tb }; if ($tb -gt $tmax) { $tmax = $tb } }
+                if ($tb) { if (-not $tmin -or (& $stampLess $tb $tmin) -lt 0) { $tmin = $tb }; if (-not $tmax -or (& $stampLess $tb $tmax) -gt 0) { $tmax = $tb } }
                 if (-not $tmin) { $tmin = ''; $tmax = '' }
                 & $addEdge $disp[$hs2[$i]] $disp[$hs2[$j]] ("account: {0} on {1} + {2}" -f $u, $disp[$hs2[$i]], $disp[$hs2[$j]]) $tmin $tmax
             }
@@ -1841,7 +1841,7 @@ function New-FleetCampaigns {
         if (-not $ipMap.ContainsKey($ip)) { $ipMap[$ip] = @{} }
         $prev = if ($ipMap[$ip].ContainsKey($g)) { "$($ipMap[$ip][$g])" } else { '' }
         $st = "$($sr.Start)".Trim()
-        if (-not $prev -or ($st -and $st -lt $prev)) { $ipMap[$ip][$g] = $st }
+        if (-not $prev -or ($st -and (& $stampLess $st $prev) -lt 0)) { $ipMap[$ip][$g] = $st }
     }
     foreach ($l in $Lateral) {
         $ip = ("$($l.SourceIp)").Trim()
@@ -1851,7 +1851,7 @@ function New-FleetCampaigns {
         if (-not $ipMap.ContainsKey($ip)) { $ipMap[$ip] = @{} }
         $prev = if ($ipMap[$ip].ContainsKey($g)) { "$($ipMap[$ip][$g])" } else { '' }
         $lt = "$($l.Time)".Trim()
-        if (-not $prev -or ($lt -and $lt -lt $prev)) { $ipMap[$ip][$g] = $lt }
+        if (-not $prev -or ($lt -and (& $stampLess $lt $prev) -lt 0)) { $ipMap[$ip][$g] = $lt }
     }
     foreach ($ip in $ipMap.Keys) {
         $hs2 = @($ipMap[$ip].Keys | Sort-Object)
@@ -1860,7 +1860,7 @@ function New-FleetCampaigns {
             for ($j = $i + 1; $j -lt [Math]::Min($hs2.Count, 20); $j++) {
                 $ta = "$($ipMap[$ip][$hs2[$i]])"; $tb = "$($ipMap[$ip][$hs2[$j]])"
                 $tmin = $ta; $tmax = $ta
-                if ($tb) { if (-not $tmin -or $tb -lt $tmin) { $tmin = $tb }; if ($tb -gt $tmax) { $tmax = $tb } }
+                if ($tb) { if (-not $tmin -or (& $stampLess $tb $tmin) -lt 0) { $tmin = $tb }; if (-not $tmax -or (& $stampLess $tb $tmax) -gt 0) { $tmax = $tb } }
                 if (-not $tmin) { $tmin = ''; $tmax = '' }
                 & $addEdge $disp[$hs2[$i]] $disp[$hs2[$j]] ("source IP {0} -> {1} + {2}" -f $ip, $disp[$hs2[$i]], $disp[$hs2[$j]]) $tmin $tmax
             }
@@ -4961,7 +4961,7 @@ $script:Modules = @(
         Run = {
             $rows = New-Object System.Collections.Generic.List[object]
             $profiles = @()
-            foreach ($p in @(Get-ChildItem 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-' })) {
+            foreach ($p in @(Get-ChildItem 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-(5-21|12-1)-' })) {   # v7.0: +S-1-12-1 AAD profiles (reviewer P3-3)
                 $ip = (Get-ItemProperty -LiteralPath $p.PSPath -ErrorAction SilentlyContinue).ProfileImagePath
                 if ("$ip" -and (Test-Path -LiteralPath $ip)) { $profiles += "$ip" }
             }
@@ -5005,7 +5005,7 @@ $script:Modules = @(
             if ($rows.Count -eq 0) { Write-CaseLog '    MOTW: no .url/.lnk under user profiles' 'DarkGray' }
             else {
                 $web = @($rows.ToArray() | Where-Object { "$($_.ZoneId)" -ne '' }).Count
-                Write-CaseLog "    MOTW: $($rows.Count) shortcut(s) audited, $web internet/restricted-zone mark(s) -> csv\motw_shortcuts.csv (R78)" 'Gray'
+                Write-CaseLog "    MOTW: $($rows.Count) shortcut(s) audited, $web internet/restricted-zone mark(s)$(if ($rows.Count -ge 2000) { ' (capped at 2000)' }) -> csv\motw_shortcuts.csv (R78)" 'Gray'
             }
         } }
     [pscustomobject]@{ Id = '6.1'; Cat = 'DEFENDER'; Name = 'Defender detections, exclusions, status'; Default = $true; Quick = $true;
@@ -13797,6 +13797,8 @@ function New-HuntFindings {
     foreach ($r79k in @($r79By.Keys)) {
         $r79ev = @($r79By[$r79k].ToArray() | Sort-Object T)
         if ($r79ev.Count -lt 15) { continue }
+        # window distinct <= overall distinct: skip the quadratic walk when even that cannot reach the gate (reviewer P2-2)
+        if (@($r79ev | ForEach-Object { $_.Svc } | Sort-Object -Unique).Count -lt 15) { continue }
         if ($r79ev.Count -gt 5000) { $r79ev = @($r79ev | Select-Object -First 5000) }
         $r79best = 0
         $r79from = $r79ev[0].T

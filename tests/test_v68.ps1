@@ -136,6 +136,13 @@ Check 'T10 both serials tie independently (2 campaigns)' ($null -ne $t10 -and $t
 Check 'T10 pipe-serial campaign evidence names the device' ($null -ne $t10 -and @($t10 | Where-Object { "$($_.Evidence)" -like '*AB|name*' }).Count -eq 1)
 Check 'T10 plain-serial campaign keeps its display name' ($null -ne $t10 -and @($t10 | Where-Object { "$($_.Evidence)" -like '*Kingston*' -and "$($_.Hosts)" -match 'H1' }).Count -eq 1)
 
+Write-Host '--- T11: IP-tie mixed-locale stamps - earliest pick must use real time (reviewer P2) ---'
+$t11 = @(Invoke-Stitch -AllHosts @('H1', 'H2') -SessionRows @(
+    (SRow 'H1' 'alice' '2026-12-01 08:00:00' '2' '10.9.8.7'),
+    (SRow 'H2' 'bob' '12/01/2026 7:55:00 AM' '2' '10.9.8.7'),
+    (SRow 'H2' 'bob' '01/05/2027 9:00:00 AM' '2' '10.9.8.7') ))
+Check 'T11 IP-tie span from real earliest (not string order)' ($null -ne $t11 -and "$($t11[0].Span)" -eq '2026-12-01 07:55 - 2026-12-01 08:00')
+
 Write-Host '--- T8: fleet harvest wiring pins (Analyze-mode plumbing) ---'
 Check 'T8 $fleetUsb list initialized' ($script:src -match [regex]::Escape('$fleetUsb = New-Object System.Collections.Generic.List[object]'))
 Check 'T8 usb_devices harvest with cap + serial filter' ($script:src -match [regex]::Escape('Join-Path $csvDir ''usb_devices.csv''') -and $script:src -match '\$fleetUsb\.Count -lt 5000' -and $script:src -match [regex]::Escape('$sn -eq ''0'''))

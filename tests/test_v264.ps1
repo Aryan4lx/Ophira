@@ -217,7 +217,7 @@ $vA6c = Get-CompromiseVerdict
 Check "A6: HIGH score 6 + YARA hit present -> corroborated, weight 2" (@($vA6c.Signals | Where-Object { $_.Signal -eq 'Process anomaly verdict HIGH' -and $_.Weight -eq 2 -and $_.Count -eq 1 }).Count -eq 1)
 
 # ---- A7: coverage as an honest fraction (denominator = total possible weight, N/M sources) ----
-# Add-Cov table: 34 entries, total possible weight 181 (v2.94 recyclebin/shellbags/jumplist at weight 2; v7.0 added ADIDNS + MOTW audits at weight 2). The raw\evtx dir created above always
+# Add-Cov table: 38 entries, total possible weight 181 (v2.94 recyclebin/shellbags/jumplist at weight 2; v7.0 added ADIDNS + MOTW audits at weight 2). The raw\evtx dir created above always
 # satisfies 'Event log export' (+20); IOC feeds/Sysmon/RAM are stubbed true below.
 function Get-IocList { return @{ Hashes = @{ 'deadbeef' = $true }; Ips = @{}; Domains = @{}; Names = @{} } }
 $Sysmon = $true
