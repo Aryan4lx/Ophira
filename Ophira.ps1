@@ -1991,6 +1991,77 @@ function New-FleetCampaigns {
     @($rows | Sort-Object -Property @{Expression = { $rankMap[$_.WorstVerdict] }; Descending = $true }, @{Expression = 'HostCount'; Descending = $true }, @{Expression = 'Campaign' })
 }
 
+# v7.0 fleet-over-time: diff this sweep against the PREVIOUS sweep's fleet outputs
+# (fleet_hosts.csv / fleet_report.csv / fleet_campaigns.csv as left by the last -Mode Analyze
+# run in the same folder; they are loaded before being overwritten). Campaign ids (C1...)
+# are re-numbered every run, so campaigns are matched by host-set overlap, never by id.
+# No previous fleet_hosts.csv -> first sweep is its own baseline, no trend rows.
+function New-FleetTrend {
+    param($PrevHosts, $PrevFindings, $PrevCampaigns, $CurrHosts, $CurrCampaigns, $CurrCross)
+    if (@($PrevHosts).Count -eq 0) { return @() }   # first sweep is its own baseline
+    $rows = New-Object System.Collections.Generic.List[object]
+    $prevBy = @{}
+    foreach ($h in $PrevHosts) { $prevBy[("$($h.Host)").Trim().ToLower()] = $h }
+    $currBy = @{}
+    foreach ($h in $CurrHosts) { $currBy[("$($h.Host)").Trim().ToLower()] = $h }
+    foreach ($k in $currBy.Keys) {
+        if (-not $prevBy.ContainsKey($k)) { $null = $rows.Add([pscustomobject]@{ Change = 'NewHost'; About = "$($currBy[$k].Host)"; Detail = 'First time in a fleet sweep - not in the previous baseline' }) }
+    }
+    foreach ($k in $prevBy.Keys) {
+        if (-not $currBy.ContainsKey($k)) { $null = $rows.Add([pscustomobject]@{ Change = 'MissingHost'; About = "$($prevBy[$k].Host)"; Detail = "Not collected in this sweep (offline or package removed) - last verdict: $($prevBy[$k].Verdict)" }) }
+    }
+    foreach ($k in $currBy.Keys) {
+        if (-not $prevBy.ContainsKey($k)) { continue }
+        $or = 0; try { $or = [int]"$($prevBy[$k].VerdictRank)" } catch { $null = $_ }
+        $nr = 0; try { $nr = [int]"$($currBy[$k].VerdictRank)" } catch { $null = $_ }
+        if ($or -gt 0 -and $nr -gt 0 -and $nr -ne $or) {
+            $chg = if ($nr -gt $or) { 'Escalated' } else { 'De-escalated' }
+            $null = $rows.Add([pscustomobject]@{ Change = $chg; About = "$($currBy[$k].Host)"; Detail = "$($prevBy[$k].Verdict) -> $($currBy[$k].Verdict)" })
+        }
+    }
+    # same cross-host indicator filter as this run's crossHost build, applied to the previous findings
+    $prevCross = @{}
+    foreach ($g in ($PrevFindings | Where-Object { @('ProcAnomaly', 'IOC-HIT', 'TaskFlagged', 'ServiceFlagged', 'FileHash') -contains "$($_.Type)" } | Group-Object { ($_.Detail -split ' ')[0] })) {
+        $hs2 = @($g.Group | ForEach-Object { "$($_.Host)" } | Sort-Object -Unique)
+        if ($hs2.Count -ge 2) { $prevCross["$($g.Name)"] = $hs2.Count }
+    }
+    foreach ($c in $CurrCross) {
+        if (-not $prevCross.ContainsKey("$($c.Indicator)")) {
+            $null = $rows.Add([pscustomobject]@{ Change = 'NewSharedIndicator'; About = "$($c.Indicator)"; Detail = "Now on $($c.HostCount) host(s) [$($c.Hosts)] - not shared in the previous sweep" })
+        }
+    }
+    $prevCamps = @()
+    foreach ($p in $PrevCampaigns) { $prevCamps += , @{ Id = "$($p.Campaign)"; Set = @(("$($p.Hosts)" -split ',\s*' | ForEach-Object { $_.Trim().ToLower() } | Where-Object { $_ })) } }
+    $matchedPrev = @{}
+    foreach ($c in $CurrCampaigns) {
+        $cur = @(("$($c.Hosts)" -split ',\s*' | ForEach-Object { $_.Trim().ToLower() } | Where-Object { $_ }))
+        $best = 0; $bestIdx = -1
+        for ($i = 0; $i -lt $prevCamps.Count; $i++) {
+            if ($matchedPrev.ContainsKey($i)) { continue }
+            $ov = @($cur | Where-Object { $prevCamps[$i].Set -contains $_ }).Count
+            if ($ov -gt $best) { $best = $ov; $bestIdx = $i }
+        }
+        if ($bestIdx -lt 0) {
+            $null = $rows.Add([pscustomobject]@{ Change = 'NewCampaign'; About = "$($c.Campaign)"; Detail = "New cluster [$($c.Hosts)] - no overlap with any previous campaign" })
+        } else {
+            $matchedPrev[$bestIdx] = $true
+            $pset = $prevCamps[$bestIdx].Set
+            $joined = @($cur | Where-Object { $pset -notcontains $_ })
+            if ($cur.Count -gt $pset.Count) {
+                $null = $rows.Add([pscustomobject]@{ Change = 'CampaignGrown'; About = "$($c.Campaign)"; Detail = "Was $($pset.Count) host(s) [$($pset -join ', ')] -> now $($cur.Count); new member(s): $($joined -join ', ')" })
+            } elseif ($joined.Count -gt 0 -or @($pset | Where-Object { $cur -notcontains $_ }).Count -gt 0) {
+                $null = $rows.Add([pscustomobject]@{ Change = 'CampaignChanged'; About = "$($c.Campaign)"; Detail = "Same size, different members: [$($pset -join ', ')] -> [$($cur -join ', ')]" })
+            }
+        }
+    }
+    for ($i = 0; $i -lt $prevCamps.Count; $i++) {
+        if ($matchedPrev.ContainsKey($i)) { continue }
+        $null = $rows.Add([pscustomobject]@{ Change = 'CampaignEnded'; About = "$($prevCamps[$i].Id)"; Detail = "Previous cluster [$($prevCamps[$i].Set -join ', ')] no longer overlaps any current cluster" })
+    }
+    $prio = @{ 'Escalated' = 0; 'NewSharedIndicator' = 1; 'CampaignGrown' = 2; 'NewCampaign' = 3; 'CampaignChanged' = 4; 'CampaignEnded' = 5; 'De-escalated' = 6; 'NewHost' = 7; 'MissingHost' = 8 }
+    return @($rows.ToArray() | Sort-Object -Property @{Expression = { $prio["$($_.Change)"] } }, 'About')
+}
+
 function Invoke-AnalyzeMode {
     param([string]$Path, [string]$HayabusaExe)
     if (-not (Test-Path $Path)) { Write-Host "Path not found: $Path" -ForegroundColor Red; return }
@@ -2309,6 +2380,22 @@ $fleetUsb = New-Object System.Collections.Generic.List[object]  # v6.7: per-host
             Write-Host ("    {0} -> {1} [{2}] share={3} target={4} ({5})" -f $l.FromHost, $l.ToHost, $l.Account, $l.Share, $l.Target, $l.SourceIp) -ForegroundColor Magenta
         }
     }
+    # v7.0 fleet-over-time: snapshot the PREVIOUS sweep's fleet outputs BEFORE the exports
+    # below overwrite them, so the trend diff can compare this sweep against the last one.
+    $prevHosts = @(); $prevFindings = @(); $prevCampaigns = @()
+    foreach ($pvName in @('fleet_hosts.csv', 'fleet_report.csv', 'fleet_campaigns.csv')) {
+        $pfFile = Join-Path $OutFolder $pvName
+        if (Test-Path $pfFile) {
+            try {
+                $pvRows = @(Import-Csv -LiteralPath $pfFile)
+                switch ($pvName) {
+                    'fleet_hosts.csv' { $prevHosts = $pvRows }
+                    'fleet_report.csv' { $prevFindings = $pvRows }
+                    'fleet_campaigns.csv' { $prevCampaigns = $pvRows }
+                }
+            } catch { Write-Host "  cannot read previous $pvName - trend baseline partial" -ForegroundColor DarkYellow }
+        }
+    }
     $campaignRows = @()
     if ($hosts.Count -ge 2) {
         $vMap = @{}
@@ -2327,6 +2414,20 @@ $fleetUsb = New-Object System.Collections.Generic.List[object]  # v6.7: per-host
             # v5.5 (ADR-0006): never merge across clients - surface the would-be ties instead.
             $script:FleetCrossClientTies.ToArray() | Export-Csv -LiteralPath (Join-Path $OutFolder 'fleet_cross_client_ties.csv') -NoTypeInformation -Encoding UTF8
             Write-Host "  CROSS-CLIENT TIES: $($script:FleetCrossClientTies.Count) evidence tie(s) span different clients - NOT merged, see fleet_cross_client_ties.csv" -ForegroundColor Yellow
+        }
+    }
+    # v7.0 fleet-over-time: diff this sweep against the previous one (loaded above).
+    $trendRows = @()
+    if ($prevHosts.Count -ge 1) {
+        $trendRows = @(New-FleetTrend -PrevHosts $prevHosts -PrevFindings $prevFindings -PrevCampaigns $prevCampaigns -CurrHosts @($hosts) -CurrCampaigns $campaignRows -CurrCross $crossHost)
+        if ($trendRows.Count -gt 0) {
+            $trendRows | Export-Csv -LiteralPath (Join-Path $OutFolder 'fleet_trend.csv') -NoTypeInformation -Encoding UTF8
+            Write-Host "`n  FLEET TREND vs previous sweep: $($trendRows.Count) change(s) -> fleet_trend.csv" -ForegroundColor Magenta
+            foreach ($tr in ($trendRows | Select-Object -First 5)) {
+                Write-Host ("    [{0}] {1}: {2}" -f $tr.Change, $tr.About, $tr.Detail) -ForegroundColor Magenta
+            }
+        } else {
+            Write-Host "`n  FLEET TREND: no changes vs previous sweep (same hosts, verdicts, clusters)" -ForegroundColor DarkGray
         }
     }
     # v6.2 fleet t-corr: a seed/candidate correlation pair recurring on multiple hosts is
@@ -2440,6 +2541,14 @@ a{color:#7aa2f7;text-decoration:none}a:hover{color:#9ec1f0}.foot{margin-top:40px
             $lead6 = ("$($tc.Hosts)" -split ', ')[0]
             $null = $fsb.AppendLine("<div class='card' style='margin-top:12px'><b>Campaign story (largest cluster)</b><div class='meta' style='margin-top:6px'>Campaign <b>$(ConvertTo-HtmlEsc $tc.Campaign)</b>$(if ("$($tc.Client)") { " (client $(ConvertTo-HtmlEsc $tc.Client))" }) spans <b>$($tc.HostCount)</b> host(s) - $(ConvertTo-HtmlEsc $tc.Hosts) - tied by $(ConvertTo-HtmlEsc $tc.Evidence). Worst verdict in the cluster: <b>$(ConvertTo-HtmlEsc $tc.WorstVerdict)</b>$(if ("$($tc.Span)") { " - activity window <b>$(ConvertTo-HtmlEsc $tc.Span)</b>" }). Suggested first step: open the report for $(ConvertTo-HtmlEsc $lead6) and pivot on the first shared evidence item ($(ConvertTo-HtmlEsc $firstEv)); the same pivot applies to every other host in the cluster. Treat the cluster as ONE investigation.</div></div>")
         }
+    }
+    if ($trendRows.Count -gt 0) {
+        $null = $fsb.AppendLine("<h2>Fleet trend (vs previous sweep)</h2><table><tr><th>Change</th><th>About</th><th>Detail</th></tr>")
+        foreach ($tr in $trendRows) {
+            $tcls = switch ("$($tr.Change)") { 'Escalated' { 'HIGH' } 'NewSharedIndicator' { 'HIGH' } 'CampaignGrown' { 'med' } 'NewCampaign' { 'med' } default { 'info' } }
+            $null = $fsb.AppendLine("<tr><td><span class='$tcls'>$(ConvertTo-HtmlEsc $tr.Change)</span></td><td><b>$(ConvertTo-HtmlEsc $tr.About)</b></td><td class='path'>$(ConvertTo-HtmlEsc $tr.Detail)</td></tr>")
+        }
+        $null = $fsb.AppendLine("</table><div class='meta'>Diffed against the previous sweep's fleet outputs found in this folder (fleet_hosts.csv / fleet_report.csv / fleet_campaigns.csv as of the last -Mode Analyze run). Escalations and new shared indicators are the fastest read on whether an incident is spreading between sweeps. Full list: fleet_trend.csv.</div>")
     }
     if ($lateral.Count -gt 0) {
         $null = $fsb.AppendLine("<h2>Lateral movement chains (share access between collected hosts)</h2><table><tr><th>From</th><th>To</th><th>Account</th><th>Share</th><th>Target</th><th>Time</th><th>Source IP</th></tr>")
