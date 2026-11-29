@@ -33,7 +33,7 @@ Check "8.9 live: all statuses valid" ($validStatus.Count -eq $posture.Count)
 Check "8.9 live: LSA + SMBv1 + RDP + PS-logging present" (@($posture | Where-Object { $_.Check -match 'LSA|SMBv1|RDP|PowerShell script-block' }).Count -ge 4)
 
 # ---------- part 2: USN ransom-ext through module 5.5 ----------
-$m55 = [regex]::Match($src, "(?s)Id = '5\.5';.*?Run = \{(.*?)\r?\n        \} \}\r?\n    \[pscustomobject\]@\{ Id = '6\.1'")
+$m55 = [regex]::Match($src, "(?s)Id = '5\.5';.*?Run = \{(.*?)\r?\n        \} \}\r?\n(    #[^\r\n]*\r?\n|\s*\r?\n)*    \[pscustomobject\]@\{ Id = '5\.6'")
 if (-not $m55.Success) { throw 'module 5.5 extract failed' }
 $saved2 = @{}
 $case = Join-Path $env:TEMP ("ophira_f_" + (Get-Date -Format 'HHmmss'))

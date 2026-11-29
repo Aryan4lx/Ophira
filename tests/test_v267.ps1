@@ -239,7 +239,10 @@ if ($lines4.Count -ge 6100) {
     # -> 6610..7255 (v2.86 activity-picture block added ~105 lines before the entities region -
     #    markers now (v4.6): Steps 7792, rcCol 7940; same report region)
     #    v5.4: Analyze-mode campaign builder pushed rcCol to 8188 - window end 8100 -> 8300
-    $region4 = ($lines4[6778..8740] -join "`n")   # v6.7: +128 fleet lines; v7.0: +47 (Get-AttackTacticMap + technique chip strip)
+    # v7.0 (P2/R77-R79): +161 upstream lines (tactic map entries, module 3.4 ADIDNS, module 5.6
+    #    MOTW, hunt R77-R79, desc/emptyWhy rows); window re-centered on markers: procTop 7931,
+    #    SRUM 8618, chains 8655, rcCol 8803; cast guards sit at 6781 (below) and 10562 (above)
+    $region4 = ($lines4[6790..9300] -join "`n")
     Check "B5: no bare [int]quoted casts left in the report region" (-not $region4.Contains('[int]"$('))
     Check "B5: no bare [double]quoted casts left in the report region" (-not $region4.Contains('[double]"$('))
     Check "B5: no bare [long]quoted casts left in the report region" (-not $region4.Contains('[long]"$('))

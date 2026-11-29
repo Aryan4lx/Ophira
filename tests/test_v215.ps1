@@ -118,7 +118,7 @@ Check "parse mode: parse session logged to collection.log" ((Get-Content (Join-P
 # ============================================================================
 # PART 4 - module 5.5 Full-preset preservation with free-disk guard
 # ============================================================================
-$m55 = [regex]::Match($src, "(?s)Id = '5\.5';.*?Run = \{(.*?)\r?\n        \} \}\r?\n    \[pscustomobject\]@\{ Id = '6\.1'")
+$m55 = [regex]::Match($src, "(?s)Id = '5\.5';.*?Run = \{(.*?)\r?\n        \} \}\r?\n(    #[^\r\n]*\r?\n|\s*\r?\n)*    \[pscustomobject\]@\{ Id = '5\.6'")
 if (-not $m55.Success) { throw 'module 5.5 extract failed' }
 $mIso = [regex]::Match($src, "(?s)function Test-IsUserWritablePath \{.*?\r?\n\}")
 Invoke-Expression $mIso.Value

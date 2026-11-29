@@ -11,7 +11,7 @@ foreach ($n in $names) {
     $defs += $m.Value + "`r`n"
 }
 Invoke-Expression $defs
-$m55 = [regex]::Match($src, "(?s)Id = '5\.5';.*?Run = \{(.*?)\r?\n        \} \}\r?\n    \[pscustomobject\]@\{ Id = '6\.1'")
+$m55 = [regex]::Match($src, "(?s)Id = '5\.5';.*?Run = \{(.*?)\r?\n        \} \}\r?\n(    #[^\r\n]*\r?\n|\s*\r?\n)*    \[pscustomobject\]@\{ Id = '5\.6'")
 if (-not $m55.Success) { throw 'module 5.5 extract failed' }
 $runCode = $m55.Groups[1].Value
 

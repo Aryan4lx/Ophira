@@ -4005,6 +4005,44 @@ $script:Modules = @(
             }
             Write-CaseLog "    firewall: $($prof.Count) profile row(s), $copied log file(s) -> raw\firewall\" 'Gray'
         } }
+    # v7.0 (R77): ADIDNS zone audit - a wildcard ('*') or 'wpad' dnsNode in the domain DNS
+    # partitions routes every missing hostname (or proxy auto-discovery) to the attacker
+    # (Elastic adidns family). Read-only LDAP enumeration; workgroup hosts skip honestly.
+    [pscustomobject]@{ Id = '3.4'; Cat = 'NETWORK MAP'; Name = 'ADIDNS zone audit (wildcard/WPAD poison records, read-only LDAP)'; Default = $true; Quick = $true;
+        Run = {
+            $rows = @()
+            $skip = ''
+            $capped = $false
+            try {
+                $rootDse = New-Object System.DirectoryServices.DirectoryEntry('LDAP://RootDSE')
+                $nc = ''
+                try { $nc = "$($rootDse.Properties['rootDomainNamingContext'].Value)" } catch { }
+                if (-not "$nc") { throw 'not domain-joined (no root naming context)' }
+                foreach ($p in @("LDAP://CN=MicrosoftDNS,DC=DomainDnsZones,$nc", "LDAP://CN=MicrosoftDNS,DC=ForestDnsZones,$nc", "LDAP://CN=MicrosoftDNS,$nc")) {
+                    try {
+                        $ent = New-Object System.DirectoryServices.DirectoryEntry($p)
+                        if ("$($ent.Properties['distinguishedName'].Value)" -eq '') { continue }
+                        $ptag = 'DomainNC'
+                        if ("$p" -match 'DomainDnsZones') { $ptag = 'DomainDnsZones' } elseif ("$p" -match 'ForestDnsZones') { $ptag = 'ForestDnsZones' }
+                        $searcher = New-Object System.DirectoryServices.DirectorySearcher($ent, '(objectClass=dnsNode)')
+                        $searcher.PageSize = 500
+                        foreach ($res in $searcher.FindAll()) {
+                            if ($rows.Count -ge 3000) { $capped = $true; break }
+                            $name = "$($res.Properties['name'][0])"
+                            if (-not "$name") { continue }
+                            $rows += [pscustomobject]@{ Name = $name; Partition = $ptag }
+                        }
+                    } catch { } # partition absent on this domain -> next
+                }
+            } catch { $skip = $_.Exception.Message }
+            Save-Rows -Name 'adidns_records' -Rows $rows
+            if ($skip) { Write-CaseLog "    ADIDNS audit skipped: $skip" 'DarkGray' }
+            else {
+                $capN = if ($capped) { ' (capped at 3000)' } else { '' }
+                if ($rows.Count -eq 0) { Write-CaseLog "    ADIDNS audit: no dnsNode records readable$capN - unusual for a domain host (check read rights)" 'Yellow' }
+                else { Write-CaseLog "    ADIDNS audit: $($rows.Count) dnsNode record name(s)$capN -> csv\adidns_records.csv (wildcard/WPAD checked by R77)" 'Gray' }
+            }
+        } }
     [pscustomobject]@{ Id = '4.1'; Cat = 'LOGS'; Name = 'Security log (auth events + evtx export)'; Default = $true; Quick = $false;
         Run = {
             $start = Get-LogStart
@@ -4798,6 +4836,60 @@ $script:Modules = @(
                 } else { Write-CaseLog "    USN journal analyzed - no mass-modification windows" 'Gray' }
             } finally {
                 Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        } }
+    # v7.0 (R78): MOTW internet-origin shortcut audit - downloaded .url/.lnk carry a
+    # Zone.Identifier ADS naming the source site; a shortcut that came from the internet
+    # and launches a script interpreter is the delivery half of .lnk phishing.
+    [pscustomobject]@{ Id = '5.6'; Cat = 'ARTIFACTS'; Name = 'Internet-origin shortcuts (MOTW zone + source URL on .url/.lnk)'; Default = $true; Quick = $true;
+        Run = {
+            $rows = New-Object System.Collections.Generic.List[object]
+            $profiles = @()
+            foreach ($p in @(Get-ChildItem 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-' })) {
+                $ip = (Get-ItemProperty -LiteralPath $p.PSPath -ErrorAction SilentlyContinue).ProfileImagePath
+                if ("$ip" -and (Test-Path -LiteralPath $ip)) { $profiles += "$ip" }
+            }
+            $pubDesk = Join-Path $env:PUBLIC 'Desktop'
+            if (Test-Path -LiteralPath $pubDesk) { $profiles += $pubDesk }
+            $sh = $null
+            try { $sh = New-Object -ComObject WScript.Shell } catch { }
+            foreach ($prof in $profiles) {
+                $userTag = if ($prof -eq $pubDesk) { 'Public' } else { Split-Path $prof -Leaf }
+                foreach ($dir in @((Join-Path $prof 'Desktop'), (Join-Path $prof 'Downloads'), (Join-Path $prof 'Documents'), (Join-Path $prof 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup'))) {
+                    if ($rows.Count -ge 2000) { break }
+                    if (-not (Test-Path -LiteralPath $dir)) { continue }
+                    foreach ($flt in @('*.url', '*.lnk')) {
+                        if ($rows.Count -ge 2000) { break }
+                        foreach ($f in @(Get-ChildItem -LiteralPath $dir -Filter $flt -Recurse -Depth 2 -File -Force -ErrorAction SilentlyContinue)) {
+                            if ($rows.Count -ge 2000) { break }
+                            $zone = ''; $hostUrl = ''; $refUrl = ''
+                            try {
+                                foreach ($l in @(Get-Content -LiteralPath $f.FullName -Stream 'Zone.Identifier' -ErrorAction Stop)) {
+                                    if ($l -match '^ZoneId\s*=\s*(\d+)') { $zone = $Matches[1] }
+                                    elseif ($l -match '^HostUrl\s*=\s*(.+)$') { $hostUrl = $Matches[1].Trim() }
+                                    elseif ($l -match '^ReferrerUrl\s*=\s*(.+)$') { $refUrl = $Matches[1].Trim() }
+                                }
+                            } catch { }   # no Zone.Identifier -> locally-created file (kept with empty ZoneId)
+                            $target = ''; $largs = ''
+                            if ("$($f.Extension)" -eq '.url') {
+                                try {
+                                    foreach ($l in @(Get-Content -LiteralPath $f.FullName -TotalCount 60 -ErrorAction Stop)) {
+                                        if ($l -match '^\s*URL\s*=\s*(.+)$') { $target = $Matches[1].Trim(); break }
+                                    }
+                                } catch { }
+                            } elseif ($sh) {
+                                try { $sc = $sh.CreateShortcut($f.FullName); $target = "$($sc.TargetPath)".Trim('"'); $largs = "$($sc.Arguments)" } catch { }
+                            }
+                            $rows.Add([pscustomobject]@{ User = $userTag; Path = $f.FullName; Kind = $f.Extension.TrimStart('.').ToLower(); MTime = "$($f.LastWriteTime)"; ZoneId = $zone; HostUrl = $hostUrl; ReferrerUrl = $refUrl; Target = $target; Args = $largs })
+                        }
+                    }
+                }
+            }
+            Save-Rows -Name 'motw_shortcuts' -Rows $rows.ToArray()
+            if ($rows.Count -eq 0) { Write-CaseLog '    MOTW: no .url/.lnk under user profiles' 'DarkGray' }
+            else {
+                $web = @($rows.ToArray() | Where-Object { "$($_.ZoneId)" -ne '' }).Count
+                Write-CaseLog "    MOTW: $($rows.Count) shortcut(s) audited, $web internet/restricted-zone mark(s) -> csv\motw_shortcuts.csv (R78)" 'Gray'
             }
         } }
     [pscustomobject]@{ Id = '6.1'; Cat = 'DEFENDER'; Name = 'Defender detections, exclusions, status'; Default = $true; Quick = $true;
@@ -6101,7 +6193,7 @@ function Get-WerReportRows {
                 try { $t = [datetime]::FromFileTimeUtc([long]$kv['EventTime']).ToString('s') } catch { }
             }
             $rel = $f.FullName
-            try { $rel = $f.FullName.Substring($Path.Length).TrimStart('\') } catch { }
+            try { $rel = $f.FullName.Substring($Path.Length).TrimStart('\') } catch { $null = $_ }
             $null = $rows.Add([pscustomobject]@{ Time = $t; App = $app; Module = $mod; File = $rel })
         }
     } catch { }
@@ -6496,18 +6588,19 @@ function Get-AttackTacticMap {
     # unmapped technique renders under 'Other' instead of guessing.
     @{
         'T1003' = 'CredAccess'; 'T1003.001' = 'CredAccess'; 'T1003.002' = 'CredAccess'; 'T1003.003' = 'CredAccess'; 'T1003.006' = 'CredAccess'
-        'T1006' = 'Disc'; 'T1021' = 'LatMov'; 'T1021.001' = 'LatMov'; 'T1021.002' = 'LatMov'; 'T1021.003' = 'LatMov'; 'T1021.006' = 'LatMov'
+        'T1006' = 'Disc'; 'T1021' = 'LatMov'; 'T1021.001' = 'LatMov'; 'T1021.002' = 'LatMov'; 'T1021.003' = 'LatMov'; 'T1021.006' = 'LatMov'; 'T1550.002' = 'LatMov'
         'T1036' = 'DefEvade'; 'T1036.003' = 'DefEvade'; 'T1036.005' = 'DefEvade'
         'T1041' = 'Exfil'; 'T1047' = 'Exec'; 'T1053.003' = 'Persis'; 'T1053.005' = 'Persis'
         'T1055' = 'DefEvade'; 'T1055.012' = 'DefEvade'; 'T1059' = 'Exec'; 'T1070.006' = 'DefEvade'
-        'T1071' = 'C2'; 'T1071.004' = 'C2'; 'T1078' = 'DefEvade'; 'T1087' = 'Disc'
-        'T1091' = 'LatMov'; 'T1095' = 'C2'; 'T1098.004' = 'Persis'; 'T1110.003' = 'CredAccess'
+        'T1071' = 'C2'; 'T1071.004' = 'C2'; 'T1078' = 'DefEvade'; 'T1082' = 'Disc'; 'T1087' = 'Disc'
+        'T1091' = 'LatMov'; 'T1095' = 'C2'; 'T1098' = 'Persis'; 'T1098.004' = 'Persis'; 'T1105' = 'C2'; 'T1110.003' = 'CredAccess'
+        'T1136' = 'Persis'
         'T1112' = 'DefEvade'; 'T1124' = 'Disc'; 'T1190' = 'InitAccess'; 'T1197' = 'DefEvade'
-        'T1203' = 'Exec'; 'T1204' = 'Exec'; 'T1218' = 'DefEvade'; 'T1219' = 'C2'
-        'T1505.003' = 'Persis'; 'T1543.003' = 'Persis'; 'T1546.003' = 'Persis'; 'T1547.001' = 'Persis'
+        'T1203' = 'Exec'; 'T1204' = 'Exec'; 'T1204.002' = 'Exec'; 'T1218' = 'DefEvade'; 'T1219' = 'C2'
+        'T1505.003' = 'Persis'; 'T1543.003' = 'Persis'; 'T1546.003' = 'Persis'; 'T1547.001' = 'Persis'; 'T1547.009' = 'Persis'
         'T1548.002' = 'PrivEsc'; 'T1553.002' = 'DefEvade'; 'T1557' = 'CredAccess'
         'T1558' = 'CredAccess'; 'T1558.003' = 'CredAccess'; 'T1558.004' = 'CredAccess'
-        'T1562.001' = 'DefEvade'; 'T1564.004' = 'DefEvade'; 'T1572' = 'C2'; 'T1574.002' = 'DefEvade'
+        'T1562.001' = 'DefEvade'; 'T1564.004' = 'DefEvade'; 'T1566.001' = 'InitAccess'; 'T1572' = 'C2'; 'T1574.002' = 'DefEvade'; 'T1584.002' = 'ResDevDev'
     }
 }
 
@@ -7813,7 +7906,8 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
         }
         $null = $sb.AppendLine("<h3>Techniques observed (hunt rules + chains)</h3>")
         foreach ($tk in ($byTac.Keys | Sort-Object)) {
-            $chipHtml = foreach ($tv in @($byTac[$tk])) { "<span class='chip' title='$($techChips[$tv]) finding(s)'>$tv</span>" }
+            # v7.0 review P2: chips jump to the Hunt findings section (its ATT&CK column holds the same tag)
+            $chipHtml = foreach ($tv in @($byTac[$tk])) { "<a href='#hunt' title='$($techChips[$tv]) finding(s) - see Hunt findings'><span class='chip'>$tv</span></a>" }
             $null = $sb.AppendLine("<div class='meta' style='margin:2px 0'><b>$(ConvertTo-HtmlEsc (Get-TacticLabel $tk)):</b> $(@($chipHtml) -join ' ')</div>")
         }
     }
@@ -9392,6 +9486,8 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
 'laps_state'                     = 'Local admin password solution (LAPS) state - rotation capability on this host'
     'defender_posture'               = 'Defender ASR (attack-surface reduction) rules and their mode - a hardening snapshot, not detections'
         'connections_dns'                 = 'Public connections resolved via the DNS cache (CNAME chains walked) - what each remote IP actually was'
+        'adidns_records'                  = 'ADIDNS zone audit - dnsNode record names from the domain DNS partitions; wildcard (*) or wpad entries are resolution-hijack poison shapes (R77)'
+        'motw_shortcuts'                  = 'Internet-origin shortcut audit - .url/.lnk under user profiles with their Mark-of-the-Web zone, source URL and launch target; ZoneId 3/4 means the file was delivered from the internet (R78)'
         'arp_table'                       = 'ARP cache - hosts on the local segment'
         'logon_sessions'                  = 'Active logon sessions (who is on the box right now)'
         'drivers'                          = 'Kernel drivers + paths'
@@ -9576,6 +9672,8 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
         'sysmon_events'                   = 'Sysmon is installed but produced no events in the window - the service was (re)started mid-window, the log rolled over, or the channel is genuinely empty (check raw\evtx\Sysmon_Operational.evtx)'
         'sysmon_network'                  = 'no Sysmon EID 3 network-connection events - EID 3 may be disabled in the endpoint Sysmon config, or nothing connected out in the window'
         'sysmon_dns'                      = 'no Sysmon EID 22 DNS-query events - EID 22 may be disabled in the endpoint Sysmon config, or no DNS lookups occurred'
+        'adidns_records'                  = 'no ADIDNS audit rows - workgroup host (expected), LDAP read denied on the DNS partitions, or module 3.4 was not run'
+        'motw_shortcuts'                  = 'no .url/.lnk rows - module 5.6 was not run, or no shortcuts exist under user profile Desktop/Downloads/Documents/Startup (empty ZoneId rows are locally-created files, that is normal)'
         'sysmon_image_load'               = 'no Sysmon EID 7 image loads - EID 7 is noisy and often trimmed from endpoint configs, or nothing side-loaded in the window'
         'sysmon_process_access'           = 'no Sysmon EID 10 process-access events - EID 10 (the LSASS-access / injection data source) is not enabled in the endpoint Sysmon config'
         'sysmon_registry'                 = 'no Sysmon EID 13 registry-set events - EID 13 may be disabled in the endpoint config, or nothing wrote registry values in the window'
@@ -13514,6 +13612,93 @@ function New-HuntFindings {
     }
     & $trace 'R71' 'DNS cache C2 scoring' "dns_cache -> $r71Tun tunneling, $r71Tld susp-TLD, $r71Bad known-bad"
 
+    # ---------- R77: ADIDNS poison records (wildcard/WPAD dnsNode in the domain zone) ----------
+    $r77Rows = @(Import-CaseCsv 'adidns_records')
+    $r77Flag = @()
+    foreach ($r77r in @($r77Rows)) {
+        $r77n = "$($r77r.Name)".Trim().ToLower()
+        if ($r77n -eq 'globalblock') { continue }   # defensive sinkhole name - never a finding
+        if ($r77n -eq '*') {
+            & $find 'ADIDNS wildcard record present' 'high' "$($r77r.Partition)" "dnsNode '*' in the $($r77r.Partition) partition answers every missing hostname - resolution hijack (rare as a legit config)" 'T1584.002'
+            $r77Flag += 'wildcard'
+        } elseif ($r77n -eq 'wpad') {
+            & $find 'ADIDNS WPAD record present' 'medium' "$($r77r.Partition)" "dnsNode 'wpad' in the $($r77r.Partition) partition redirects proxy auto-discovery - NTLM capture shape (legacy WPAD possible)" 'T1557'
+            $r77Flag += 'wpad'
+        }
+    }
+    & $trace 'R77' 'ADIDNS poison records' "adidns_records: $($r77Rows.Count) rows -> flagged: $(@($r77Flag) -join ',')"
+
+    # v7.0 (R78): internet-origin shortcuts - a MOTW'd .lnk that launches a script
+    # interpreter is the delivery half of .lnk phishing (TA579/OneNote-era campaigns);
+    # a MOTW'd .url landing directly on a script/HTA artifact is the same shape, and
+    # anything internet-origin in a Startup folder is delivered-then-persisted.
+    $r78Rows = @(Import-CaseCsv 'motw_shortcuts')
+    $r78Hi = 0; $r78Med = 0
+    foreach ($r78r in @($r78Rows)) {
+        if ("$($r78r.ZoneId)" -notmatch '^[34]$') { continue }   # 3=Internet, 4=Restricted; blank/intranet -> not delivery evidence
+        $r78tgt = ("$($r78r.Target)".Trim('"')).Trim()
+        $r78arg = "$($r78r.Args)".Trim()
+        $r78leaf = ''
+        if ($r78tgt) { try { $r78leaf = ((Split-Path $r78tgt -Leaf) -replace '\.exe$', '').ToLower() } catch { } }
+        $r78all = "$r78tgt $r78arg".Trim().ToLower()
+        if ($r78leaf -match '^(mshta|powershell|pwsh|wscript|cscript|cmd|rundll32|regsvr32|msbuild|installutil)$' -and $r78arg) {
+            & $find 'Internet-origin shortcut launching an interpreter' 'high' "$($r78r.User)".ToLower() "'$($r78r.Path)' (zone $($r78r.ZoneId) from $($r78r.HostUrl)) runs '$r78tgt $r78arg' - classic .lnk phishing delivery" 'T1566.001'
+            $r78Hi++
+        } elseif ($r78leaf -match '^(mshta|powershell|pwsh|wscript|cscript|cmd|rundll32|regsvr32|msbuild|installutil)$') {
+            & $find 'Internet-origin interpreter shortcut without arguments' 'medium' "$($r78r.User)".ToLower() "'$($r78r.Path)' (zone $($r78r.ZoneId) from $($r78r.HostUrl)) targets '$r78tgt' with no arguments - possible delivery staging" 'T1566.001'
+            $r78Med++
+        } elseif ("$($r78r.Kind)" -eq 'url' -and $r78all -match '(?i)\.(hta|ps1|vbs|js|jse|wsf|bat|cmd|scr)(\?|#|$)') {
+            & $find 'Internet-origin .url pointing at script payload' 'medium' "$($r78r.User)".ToLower() "'$($r78r.Path)' (zone $($r78r.ZoneId) from $($r78r.HostUrl)) opens '$r78tgt' - URL landing directly on a script artifact" 'T1566.001'
+            $r78Med++
+        }
+        if ("$($r78r.Path)" -match '(?i)\\Start Menu\\Programs\\Startup\\') {
+            & $find 'Internet-origin shortcut in Startup folder' 'medium' "$($r78r.User)".ToLower() "'$($r78r.Path)' (zone $($r78r.ZoneId), source $($r78r.HostUrl)) autostarts at logon - delivered then persisted" 'T1547.009'
+            $r78Med++
+        }
+    }
+    & $trace 'R78' 'Internet-origin shortcuts' "motw_shortcuts: $($r78Rows.Count) rows -> $r78Hi interpreter-launch, $r78Med other flagged"
+
+    # v7.0 (R79): per-account lateral sweep - one user account pulling successful TGS
+    # tickets for a wide set of distinct services inside a 15-minute window is the
+    # pass-the-ticket / reconnaissance shape (R17 covers the per-source RC4 angle; this
+    # is the account angle). Machine accounts sweep by design and are excluded; medium
+    # severity because legit service/backup accounts can still hit the breadth gate.
+    $r79Rows = @(Import-CaseCsv 'security_kerberos')
+    $r79By = @{}
+    foreach ($r79r in @($r79Rows)) {
+        if ("$($r79r.EventId)" -ne '4769') { continue }
+        if ("$($r79r.Status)" -and "$($r79r.Status)" -notmatch '(?i)^0x0+$') { continue }   # failed tickets do not prove access
+        $r79short = ("$($r79r.Account)" -replace '^.*\\', '') -replace '@.*$', ''
+        if (-not $r79short -or $r79short.EndsWith('$')) { continue }   # machine accounts sweep by design
+        if ($r79short -match '^(krbtgt|guest)$') { continue }
+        $r79svc = "$($r79r.Service)".Trim()
+        if (-not $r79svc) { continue }
+        $r79t = Get-InvariantDate "$($r79r.Time)"
+        if ($r79t -eq [datetime]::MinValue) { continue }
+        if (-not $r79By.ContainsKey($r79short)) { $r79By[$r79short] = New-Object System.Collections.Generic.List[object] }
+        $r79By[$r79short].Add([pscustomobject]@{ T = $r79t; Svc = $r79svc.ToLower() })
+    }
+    foreach ($r79k in @($r79By.Keys)) {
+        $r79ev = @($r79By[$r79k].ToArray() | Sort-Object T)
+        if ($r79ev.Count -lt 15) { continue }
+        if ($r79ev.Count -gt 5000) { $r79ev = @($r79ev | Select-Object -First 5000) }
+        $r79best = 0
+        $r79from = $r79ev[0].T
+        for ($r79i = 0; $r79i -lt $r79ev.Count; $r79i++) {
+            $r79set = @{}
+            for ($r79j = $r79i; $r79j -lt $r79ev.Count; $r79j++) {
+                if ((($r79ev[$r79j].T - $r79ev[$r79i].T).TotalMinutes) -gt 15) { break }
+                $r79set[$r79ev[$r79j].Svc] = $true
+            }
+            if ($r79set.Count -gt $r79best) { $r79best = $r79set.Count; $r79from = $r79ev[$r79i].T }
+            if ($r79best -ge 30) { break }   # far over the gate; skip the rest of the O(n^2) walk
+        }
+        if ($r79best -ge 15) {
+            & $find 'Per-account SPN sweep (wide ticket fan-out)' 'medium' $r79k.ToLower() "$r79k pulled TGS tickets for $r79best distinct services inside a 15-min window starting $($r79from.ToString('s')) - lateral sweep shape; service/backup accounts sweep legitimately, verify the identity behind it" 'T1550.002'
+        }
+    }
+    & $trace 'R79' 'Per-account SPN sweep' "security_kerberos: $($r79Rows.Count) rows -> $($r79By.Keys.Count) account(s) scanned"
+
     # v6.9 R72: vulnerable-driver blocklist tamper - the zero-write turns off Defender's
     # BYOVD protection (Sigma b8421346, high, unlikely FP). Registry evidence needs Sysmon
     # EID 13; the command surface (reg add ... /d 0) covers hosts without Sysmon. Re-enable
@@ -14038,7 +14223,7 @@ function Get-CompromiseVerdict {
     $postureBad = @($posture | Where-Object { "$($_.Status)" -eq 'BAD' })
     $credSweep = Import-CaseCsv 'credential_sweep'
     $hunt = Import-CaseCsv 'hunt_findings'
-    $huntHi = @($hunt | Where-Object { "$($_.Severity)" -eq 'high' -and "$($_.Rule)" -match 'Renamed LOLBin|side-load|Downloaded then executed|LSASS access|LSASS dump|secretsdump|ntdsutil|RunAsPPL|LOLBin service binary|Hidden run-key valuename write|Test-signing enabled|Integrity checks disabled|Office app spawned|proxy-execution|Admin-share|Defender (real-time|exclusion)|DCSync|Password spray|Web server spawned|Remote-access tunnel|ServiceDll tamper|authorized_keys|Svchost masquerade|Cross-process injection|C2-style named pipe|image tampering|Direct volume access|WMI event subscription|Sysmon configuration changed|Lookalike system binary|Misplaced system binary|Known-bad name pattern|vulnerable driver blocklist' })   # v6.8: +vulnerable driver blocklist (R72 BYOVD tamper); v6.5: +LOLBin service binary (R68); v6.4: +LSASS dump/secretsdump/ntdsutil/RunAsPPL (R64-R66 credential-dump family)
+    $huntHi = @($hunt | Where-Object { "$($_.Severity)" -eq 'high' -and "$($_.Rule)" -match 'Renamed LOLBin|side-load|Downloaded then executed|LSASS access|LSASS dump|secretsdump|ntdsutil|RunAsPPL|LOLBin service binary|Hidden run-key valuename write|Test-signing enabled|Integrity checks disabled|Office app spawned|proxy-execution|Admin-share|Defender (real-time|exclusion)|DCSync|Password spray|Web server spawned|Remote-access tunnel|ServiceDll tamper|authorized_keys|Svchost masquerade|Cross-process injection|C2-style named pipe|image tampering|Direct volume access|WMI event subscription|Sysmon configuration changed|Lookalike system binary|Misplaced system binary|Known-bad name pattern|vulnerable driver blocklist|ADIDNS wildcard|Internet-origin shortcut launching an interpreter' })   # v7.0: +ADIDNS wildcard (R77 resolution hijack); v6.8: +vulnerable driver blocklist (R72 BYOVD tamper); v6.5: +LOLBin service binary (R68); v6.4: +LSASS dump/secretsdump/ntdsutil/RunAsPPL (R64-R66 credential-dump family)
     # v2.64: EcsConfigs-only 5007 exclusion - Features\EcsConfigs is Defender's tamper-protected,
     # platform-managed cloud-config key (rewritten on every engine sync), NOT a user-set exclusion.
     # A 'Defender exclusion configuration changed' finding that only touches EcsConfigs paths is
@@ -14265,6 +14450,8 @@ function Get-CompromiseVerdict {
     Add-Cov 'YARA binary scan' (Test-CaseCsv 'yara_scanned') 5
     Add-Cov 'Secondary security logs (WMI/WinRM/NTLM/AppLocker)' (Test-CaseCsv 'wmi_activity') 3
     Add-Cov 'DNS query telemetry (Sysmon EID 22)' (Test-CaseCsv 'sysmon_dns') 4
+    Add-Cov 'ADIDNS zone audit (domain DNS wildcard/WPAD)' (Test-CaseCsv 'adidns_records') 2
+    Add-Cov 'Internet-origin shortcut audit (MOTW .url/.lnk)' (Test-CaseCsv 'motw_shortcuts') 2
     Add-Cov 'Entity correlation' (Test-CaseCsv 'entities_binaries') 3
     Add-Cov 'Hunt rules' (Test-CaseCsv 'hunt_findings') 3
     Add-Cov 'Audit-CVE telemetry (CveEventWrite)' (Test-CaseCsv 'audit_cve') 1

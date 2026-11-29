@@ -322,12 +322,18 @@ if (-not $hasTacMap) { Check 'T3.1a Get-AttackTacticMap exists' $false } else {
     Check 'T3.1d T1071 -> C2' ("$($tacMap['T1071'])" -eq 'C2')
     Check 'T3.1e T1547.001 -> Persis' ("$($tacMap['T1547.001'])" -eq 'Persis')
     Check 'T3.1f unknown technique -> empty (honest skip)' ("$($tacMap['T9999.999'])" -eq '')
+    # v7.0 review P2: every ATT&CK literal the script emits must have a map entry -
+    # the shipped map drifted (52 keys vs emitted tags) and unmapped tags silently fell to 'Other'
+    $emitted = [regex]::Matches($script:src, "'(T\d{4}(?:\.\d{3})?(?:/T\d{4}(?:\.\d{3})?)*)'") | ForEach-Object { $_.Groups[1].Value -split '/' } | Select-Object -Unique
+    $unmapped = @($emitted | Where-Object { -not $tacMap.ContainsKey($_) })
+    Check 'T3.1g every emitted technique tag has a map entry' ($unmapped.Count -eq 0)
 }
 Check 'T3.2a strip heading present' ($script:src -match [regex]::Escape('Techniques observed'))
 Check 'T3.2b chips rendered via house chip class' ($script:src -match "<span class='chip'>")
 Check 'T3.2c zero-hit hides the strip' ($script:src -match '\$techChips\.Count -gt 0')
 Check 'T3.2d hunt findings feed the strip' ($script:src -match '\$hr\.Attck')
 Check 'T3.2e chains feed the strip' ($script:src -match '\$ac\.TechniquePath')
+Check 'T3.2f chips link to hunt section anchor' ($script:src -match [regex]::Escape("href='#hunt' title="))
 
 Write-Host '== S3 delta extensions ==' -ForegroundColor Cyan
 $hasDelta = $true
