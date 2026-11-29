@@ -1795,6 +1795,12 @@ function New-FleetCampaigns {
         param($csvHosts)
         @(("$csvHosts") -split ',\s*') | Where-Object { $_ }
     }
+    $stampLess = {   # -1/0/1 by real time where both stamps parse; string order fallback (endpoint locales differ)
+        param($a, $b)
+        $da = Get-InvariantDate $a; $db = Get-InvariantDate $b
+        if ($da -ne [datetime]::MinValue -and $db -ne [datetime]::MinValue) { $da.CompareTo($db) }
+        else { [string]::Compare("$a", "$b") }
+    }
     # lateral chains first - strongest tie, its evidence line wins pair dedupe
     foreach ($l in $Lateral) {
         & $addEdge $l.FromHost $l.ToHost ("lateral: {0} -> {1}" -f "$($l.FromHost)", "$($l.ToHost)")
@@ -1809,7 +1815,7 @@ function New-FleetCampaigns {
         if (-not $acctMap.ContainsKey($u)) { $acctMap[$u] = @{} }
         $prev = if ($acctMap[$u].ContainsKey($g)) { "$($acctMap[$u][$g])" } else { '' }
         $st = "$($sr.Start)".Trim()
-        if (-not $prev -or ($st -and $st -lt $prev)) { $acctMap[$u][$g] = $st }
+        if (-not $prev -or ($st -and (& $stampLess $st $prev) -lt 0)) { $acctMap[$u][$g] = $st }
     }
     foreach ($u in $acctMap.Keys) {
         $hs2 = @($acctMap[$u].Keys | Sort-Object)
@@ -1861,7 +1867,8 @@ function New-FleetCampaigns {
         }
     }
     # v6.7: the same USB storage device plugged into multiple hosts
-    $usbMap = @{}    # serial -> host-key -> earliest stamp ('serial|name' holds a display name)
+    $usbMap = @{}    # serial -> host-key -> earliest stamp
+    $usbNames = @{}  # serial -> display name (separate map: a serial can legally contain '|name')
     foreach ($ur in $UsbRows) {
         $sn = ("$($ur.Serial)").Trim()
         if (-not $sn -or $sn -eq '0') { continue }
@@ -1869,21 +1876,21 @@ function New-FleetCampaigns {
         if (-not $g -or -not $parent.ContainsKey($g)) { continue }
         if (-not $usbMap.ContainsKey($sn)) { $usbMap[$sn] = @{} }
         $nm = ("$($ur.FriendlyName)").Trim()
-        if ($nm -and -not "$($usbMap["$sn|name"])") { $usbMap["$sn|name"] = $nm }
+        if ($nm -and -not "$($usbNames[$sn])") { $usbNames[$sn] = $nm }
         $prev = if ($usbMap[$sn].ContainsKey($g)) { "$($usbMap[$sn][$g])" } else { '' }
         $st = "$($ur.Stamp)".Trim()
-        if (-not $prev -or ($st -and $st -lt $prev)) { $usbMap[$sn][$g] = $st }
+        if (-not $prev -or ($st -and (& $stampLess $st $prev) -lt 0)) { $usbMap[$sn][$g] = $st }
     }
-    foreach ($sn in @($usbMap.Keys | Where-Object { $_ -notlike '*|name' })) {
+    foreach ($sn in @($usbMap.Keys)) {
         $hs2 = @($usbMap[$sn].Keys | Sort-Object)
         if ($hs2.Count -lt 2) { continue }
-        $nm = "$($usbMap["$sn|name"])"
+        $nm = "$($usbNames[$sn])"
         $lbl = if ($nm) { "{0} ({1})" -f $sn, $nm } else { $sn }
         for ($i = 0; $i -lt [Math]::Min($hs2.Count, 20); $i++) {
             for ($j = $i + 1; $j -lt [Math]::Min($hs2.Count, 20); $j++) {
                 $ta = "$($usbMap[$sn][$hs2[$i]])"; $tb = "$($usbMap[$sn][$hs2[$j]])"
                 $tmin = $ta; $tmax = $ta
-                if ($tb) { if (-not $tmin -or $tb -lt $tmin) { $tmin = $tb }; if ($tb -gt $tmax) { $tmax = $tb } }
+                if ($tb) { if (-not $tmin -or (& $stampLess $tb $tmin) -lt 0) { $tmin = $tb }; if (-not $tmax -or (& $stampLess $tb $tmax) -gt 0) { $tmax = $tb } }
                 if (-not $tmin) { $tmin = ''; $tmax = '' }
                 & $addEdge $disp[$hs2[$i]] $disp[$hs2[$j]] ("USB {0} on {1} + {2}" -f $lbl, $disp[$hs2[$i]], $disp[$hs2[$j]]) $tmin $tmax
             }

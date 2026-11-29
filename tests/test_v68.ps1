@@ -118,6 +118,24 @@ $t7c = @(Invoke-Stitch -AllHosts @('H1', 'H2', 'H3', 'H4') -SessionRows @(
 Check 'T7c NT AUTHORITY\\System never merges H1+H2' ($t7c.Count -eq 0)
 Check 'T7c NT SERVICE accounts never merge H3+H4' ($t7c.Count -eq 0)
 
+Write-Host '--- T9: mixed-locale stamps - earliest pick must use real time, not string order ---'
+# H2 carries two US-locale rows; string order ranks '01/05/2027...' smallest but it is the
+# LATER event, so a string-compare pick widens the span by weeks.
+$t9 = @(Invoke-Stitch -AllHosts @('H1', 'H2') -UsbRows @(
+    (URow 'H1' 'SN123' 'Kingston' '2026-12-01 08:00:00'),
+    (URow 'H2' 'SN123' 'Kingston' '12/01/2026 7:55:00 AM'),
+    (URow 'H2' 'SN123' 'Kingston' '01/05/2027 9:00:00 AM') ))
+Check 'T9 span bounds from real earliest/latest (not string order)' ($null -ne $t9 -and "$($t9[0].Span)" -eq '2026-12-01 07:55 - 2026-12-01 08:00')
+
+Write-Host '--- T10: serial containing the name-sentinel substring still ties normally ---'
+$t10 = @(Invoke-Stitch -AllHosts @('H1', 'H2', 'H3', 'H4') -UsbRows @(
+    (URow 'H1' 'AB' 'Kingston' '2026-11-24 08:00:00'), (URow 'H2' 'AB' 'Kingston' '2026-11-24 08:05:00'),
+    (URow 'H3' 'AB|name' 'Weird' '2026-11-24 09:00:00'), (URow 'H4' 'AB|name' 'Weird' '2026-11-24 09:05:00') ))
+Check 'T10 pipe-in-serial does not break the stitcher' ($null -ne $t10)
+Check 'T10 both serials tie independently (2 campaigns)' ($null -ne $t10 -and $t10.Count -eq 2)
+Check 'T10 pipe-serial campaign evidence names the device' ($null -ne $t10 -and @($t10 | Where-Object { "$($_.Evidence)" -like '*AB|name*' }).Count -eq 1)
+Check 'T10 plain-serial campaign keeps its display name' ($null -ne $t10 -and @($t10 | Where-Object { "$($_.Evidence)" -like '*Kingston*' -and "$($_.Hosts)" -match 'H1' }).Count -eq 1)
+
 Write-Host '--- T8: fleet harvest wiring pins (Analyze-mode plumbing) ---'
 Check 'T8 $fleetUsb list initialized' ($script:src -match [regex]::Escape('$fleetUsb = New-Object System.Collections.Generic.List[object]'))
 Check 'T8 usb_devices harvest with cap + serial filter' ($script:src -match [regex]::Escape('Join-Path $csvDir ''usb_devices.csv''') -and $script:src -match '\$fleetUsb\.Count -lt 5000' -and $script:src -match [regex]::Escape('$sn -eq ''0'''))
