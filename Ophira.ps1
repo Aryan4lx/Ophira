@@ -7090,6 +7090,19 @@ pre.ioc{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
 td.clip{cursor:copy}td.clip.open{white-space:normal;word-break:break-word}td.clip .swall{margin-top:3px}
 .clip.open{word-break:break-word}.tile b{font-variant-numeric:tabular-nums}
 .swall{background:var(--bg3);border:1px solid var(--line2);color:var(--info);border-radius:4px;padding:1px 8px;cursor:pointer;font-size:11px;margin-top:3px}
+/* v7.1: full-content modal - 'show all' opens a dialog instead of expanding in place, so the
+   table never reflows. Global Show-full-values + print keep the inline behavior for paper. */
+.omdim{position:fixed;inset:0;background:rgba(4,7,14,.72);display:none;align-items:center;justify-content:center;z-index:90}
+.omdim.on{display:flex}
+.ombox{background:var(--bg2);border:1px solid rgba(122,162,247,.4);border-radius:10px;width:680px;max-width:92vw;max-height:80vh;display:flex;flex-direction:column;box-shadow:0 16px 48px rgba(0,0,0,.6)}
+[data-theme=light] .ombox{border-color:#c7d0dd;box-shadow:0 16px 48px rgba(24,30,44,.25)}
+.omh{display:flex;justify-content:space-between;align-items:center;padding:11px 16px;border-bottom:1px solid var(--line)}
+.omh b{font-size:13px;color:var(--tx)}
+.omx{background:none;border:none;color:var(--tx2);font-size:17px;cursor:pointer;padding:0 4px}
+.omx:hover{color:var(--tx)}
+.ompre{margin:0;padding:14px 18px;font-family:Consolas,monospace;font-size:12px;line-height:1.65;color:var(--acc);overflow:auto;white-space:pre-wrap;word-break:break-all;background:var(--bg);flex:1;min-height:0}
+.omf{display:flex;justify-content:flex-end;gap:10px;padding:11px 16px;border-top:1px solid var(--line)}
+@media print{.omdim{display:none!important}}
 #copied{position:fixed;bottom:14px;right:14px;background:#12301e;color:#7ee2a8;padding:8px 14px;border-radius:8px;display:none;z-index:99;font-size:12px;font-weight:700}
 .sbar{margin:8px 0}.sbar input,.sbar select{background:var(--bg2);border:1px solid var(--line2);color:var(--tx);padding:4px 8px;border-radius:6px;font-size:12px}
 .pgr{margin:6px 0}.pgr button{background:var(--bg3);border:1px solid var(--line2);color:var(--info);border-radius:4px;padding:2px 10px;cursor:pointer;margin-left:4px}
@@ -10041,15 +10054,24 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
           if(!sp.textContent)sp.textContent=f.substring(0,n)+'...';
           var br=document.createElement('br'),b=document.createElement('button');
           b.className='swall';b.textContent='show all';
-          b.addEventListener('click',function(e){e.stopPropagation();
-            var cur=t.getAttribute('data-open')==='1';
-            if(cur){sp.textContent=f.substring(0,n)+'...';t.removeAttribute('data-open');t.classList.remove('open');b.textContent='show all';}
-            else{sp.textContent=f;t.setAttribute('data-open','1');t.classList.add('open');b.textContent='show less';}
-          });
+          b.addEventListener('click',function(e){e.stopPropagation();ophModal(f);});
           t.appendChild(br);t.appendChild(b);
         });
       }
       ophEnhance();
+      // v7.1: full-content modal (user pick over inline expand) - one dialog reused by every
+      // 'show all' button; X / Close / ESC / backdrop-click all dismiss it, Copy reuses ophCopy.
+      var omdim=document.createElement('div');omdim.className='omdim';omdim.id='omdim';
+      omdim.innerHTML='<div class="ombox" role="dialog" aria-modal="true"><div class="omh"><b>Full value</b><button type="button" class="omx" aria-label="Close">&times;</button></div><pre class="ompre"></pre><div class="omf"><button type="button" class="tbtn" id="omclose">Close</button><button type="button" class="tbtn" id="omcopy">Copy full value</button></div></div>';
+      document.body.appendChild(omdim);
+      var ompre=omdim.querySelector('.ompre'),omtxt='';
+      function ophModal(full){omtxt=full||'';ompre.textContent=omtxt;omdim.classList.add('on');}
+      function ophModalClose(){omdim.classList.remove('on');}
+      omdim.addEventListener('click',function(e){if(e.target===omdim)ophModalClose();});
+      omdim.querySelector('.omx').addEventListener('click',ophModalClose);
+      omdim.querySelector('#omclose').addEventListener('click',ophModalClose);
+      omdim.querySelector('#omcopy').addEventListener('click',function(){ophCopy(omtxt);});
+      document.addEventListener('keydown',function(e){if(e.key==='Escape'&&omdim.classList.contains('on'))ophModalClose();});
       // v2.86: top-bar toggles. themeToggle flips the light/dark variable set; showFullToggle
       // expands every truncated cell (server-side preview + full text in data-full) in place
       // and remembers the originals - also used to expand/restore around printing so paper
@@ -17413,10 +17435,10 @@ function Invoke-FocusCore {
         # v2.56: $hint/$hintCls/$hintTxt computed once before the JSON write - reused here
         $h = New-Object System.Text.StringBuilder
         # v2.98: palette parity with the main report shell (v2.89 deep palette) + print CSS
-        [void]$h.AppendLine("<!DOCTYPE html><html><head><meta charset='utf-8'><title>Ophira focus - $Indicator</title><style>body{background:#0b0e14;color:#e6edf7;font:13px/1.55 'Segoe UI',sans-serif;margin:24px}h1{color:#e6edf7;font-size:20px;margin:0 0 6px}h2{color:#7aa2f7;font-size:15px;border-bottom:1px solid #232b3d;padding-bottom:5px;margin-top:26px}h3{color:#9aa8c0;font-size:13px;margin-top:18px}table{border-collapse:collapse;margin:8px 0;width:100%}th,td{border:1px solid #232b3d;padding:5px 9px;text-align:left;vertical-align:top;overflow-wrap:anywhere;line-height:1.45}th{background:#121622;color:#7aa2f7}tr{transition:background .12s}tr:hover{background:rgba(122,162,247,.06)}.path{font-family:Consolas,monospace;font-size:12px;word-break:break-all}td{word-break:break-word}.banner{padding:12px 16px;border-radius:8px;margin:12px 0;font-weight:bold}.crit{background:#2a1216;color:#ff8789;border:1px solid #6e2a30}.med{background:#2a2110;color:#e0af68;border:1px solid #5a4a22}.info{background:#121622;color:#9ec1f0;border:1px solid #313c55}.meta{color:#6b7691;font-size:12px;margin:6px 0}.warn{color:#e0af68}td.clip{cursor:copy}td.clip .cpv{word-break:break-all}.swall{background:#121622;border:1px solid #313c55;color:#9ec1f0;border-radius:4px;padding:1px 8px;cursor:pointer;font-size:11px;margin-top:3px}#copied{position:fixed;bottom:14px;right:14px;background:#12301e;color:#7ee2a8;padding:8px 14px;border-radius:8px;display:none;z-index:99;font-size:12px;font-weight:700}::selection{background:rgba(122,162,247,.35)}@media print{body{background:#fff;color:#111}.crit{background:#fff;color:#b00020;border-color:#999}.med{background:#fff;color:#a06c00;border-color:#999}.info{background:#fff;color:#333;border-color:#999}.meta{color:#444}.swall{display:none}}</style></head><body>")
+        [void]$h.AppendLine("<!DOCTYPE html><html><head><meta charset='utf-8'><title>Ophira focus - $Indicator</title><style>body{background:#0b0e14;color:#e6edf7;font:13px/1.55 'Segoe UI',sans-serif;margin:24px}h1{color:#e6edf7;font-size:20px;margin:0 0 6px}h2{color:#7aa2f7;font-size:15px;border-bottom:1px solid #232b3d;padding-bottom:5px;margin-top:26px}h3{color:#9aa8c0;font-size:13px;margin-top:18px}table{border-collapse:collapse;margin:8px 0;width:100%}th,td{border:1px solid #232b3d;padding:5px 9px;text-align:left;vertical-align:top;overflow-wrap:anywhere;line-height:1.45}th{background:#121622;color:#7aa2f7}tr{transition:background .12s}tr:hover{background:rgba(122,162,247,.06)}.path{font-family:Consolas,monospace;font-size:12px;word-break:break-all}td{word-break:break-word}.banner{padding:12px 16px;border-radius:8px;margin:12px 0;font-weight:bold}.crit{background:#2a1216;color:#ff8789;border:1px solid #6e2a30}.med{background:#2a2110;color:#e0af68;border:1px solid #5a4a22}.info{background:#121622;color:#9ec1f0;border:1px solid #313c55}.meta{color:#6b7691;font-size:12px;margin:6px 0}.warn{color:#e0af68}td.clip{cursor:copy}td.clip .cpv{word-break:break-all}.swall{background:#121622;border:1px solid #313c55;color:#9ec1f0;border-radius:4px;padding:1px 8px;cursor:pointer;font-size:11px;margin-top:3px}.omdim{position:fixed;inset:0;background:rgba(4,7,14,.72);display:none;align-items:center;justify-content:center;z-index:90}.omdim.on{display:flex}.ombox{background:#121622;border:1px solid rgba(122,162,247,.4);border-radius:10px;width:680px;max-width:92vw;max-height:80vh;display:flex;flex-direction:column;box-shadow:0 16px 48px rgba(0,0,0,.6)}.omh{display:flex;justify-content:space-between;align-items:center;padding:11px 16px;border-bottom:1px solid #232b3d}.omh b{font-size:13px;color:#e6edf7}.omx{background:none;border:none;color:#9aa8c0;font-size:17px;cursor:pointer}.ompre{margin:0;padding:14px 18px;font-family:Consolas,monospace;font-size:12px;line-height:1.65;color:#7aa2f7;overflow:auto;white-space:pre-wrap;word-break:break-all;background:#0b0e14;flex:1;min-height:0}.omf{display:flex;justify-content:flex-end;gap:10px;padding:11px 16px;border-top:1px solid #232b3d}.ombtn{background:#121622;border:1px solid #313c55;color:#9ec1f0;border-radius:4px;padding:5px 13px;cursor:pointer;font-size:12px;font-family:inherit}.ombtn:hover{border-color:#7aa2f7;color:#e6edf7}#copied{position:fixed;bottom:14px;right:14px;background:#12301e;color:#7ee2a8;padding:8px 14px;border-radius:8px;display:none;z-index:99;font-size:12px;font-weight:700}::selection{background:rgba(122,162,247,.35)}@media print{body{background:#fff;color:#111}.crit{background:#fff;color:#b00020;border-color:#999}.med{background:#fff;color:#a06c00;border-color:#999}.info{background:#fff;color:#333;border-color:#999}.meta{color:#444}.swall{display:none}}</style></head><body>")
         [void]$h.AppendLine("<h1>FOCUS DOSSIER - $(& $esc $Indicator)</h1>")
         # v2.97: reading guide - users could not tell what relates to what or what is interactive
-        [void]$h.AppendLine("<div class='meta'>How to read this dossier, top to bottom: verdict banner &gt; activity graph (each instance red, parents on the left, what it did on the right) &gt; entity groups (same-hash = same file; same-name-only = verify before merging) &gt; instances &gt; per-instance detail tables &gt; per-source evidence sections. Click any long path/command to copy it; <b>show all</b> expands it in place. Full data: focus\focus_hits.csv and focus\focus_chain.csv.</div>")
+        [void]$h.AppendLine("<div class='meta'>How to read this dossier, top to bottom: verdict banner &gt; activity graph (each instance red, parents on the left, what it did on the right) &gt; entity groups (same-hash = same file; same-name-only = verify before merging) &gt; instances &gt; per-instance detail tables &gt; per-source evidence sections. Click any long path/command to copy it; <b>show all</b> opens the full value in a dialog. Full data: focus\focus_hits.csv and focus\focus_chain.csv.</div>")
         [void]$h.AppendLine("<div class='meta'>Host: $(& $esc $meta.Computer) | Case: $(& $esc $meta.CaseID) | Generated: $((Get-Date).ToUniversalTime().ToString('u')) | Ophira v$ScriptVersion | $($hits.Count) evidence row(s) in $($round) round(s) | entity terms: $($names.Count) name / $($paths.Count) path / $($hashes.Count) hash</div>")
         if ($afterDT -or $beforeDT) {
             # v2.73: surface the window honestly - the suppressed count covers out-of-window
@@ -17480,7 +17502,7 @@ function Invoke-FocusCore {
             if ($pd.Children.Count -gt 0) {
                 [void]$h.AppendLine("<h4>Child processes ($($pd.Children.Count))</h4><table><tr><th>Time</th><th>Child</th><th>PID</th><th>User</th><th>CommandLine</th></tr>")
                 foreach ($x in @($pd.Children | Select-Object -First 25)) {
-                    [void]$h.AppendLine("<tr><td>$(& $esc $x.Time)</td><td class='path'>$(& $esc $x.Image)</td><td>$(& $esc $x.ProcessId)</td><td>$(& $esc $x.User)</td><td>$(New-ClipCell $x.CommandLine 'clip' 100)</td></tr>")
+                    [void]$h.AppendLine("<tr><td>$(& $esc $x.Time)</td><td class='path'>$(& $esc $x.Image)</td><td>$(& $esc $x.ProcessId)</td><td>$(& $esc $x.User)</td>$(New-ClipCell $x.CommandLine 'clip' 100)</tr>")
                 }
                 [void]$h.AppendLine("</table>")
             }
@@ -17523,7 +17545,7 @@ function Invoke-FocusCore {
             if ($pd.Persist.Count -gt 0) {
                 [void]$h.AppendLine("<h4>Persistence ($($pd.Persist.Count))</h4><table><tr><th>Time</th><th>Mechanism</th><th>Detail</th></tr>")
                 foreach ($x in @($pd.Persist | Select-Object -First 25)) {
-                    [void]$h.AppendLine("<tr><td>$(& $esc $x.Time)</td><td>$(& $esc $x.Kind)</td><td>$(New-ClipCell $x.Detail 'clip path' 100)</td></tr>")
+                    [void]$h.AppendLine("<tr><td>$(& $esc $x.Time)</td><td>$(& $esc $x.Kind)</td>$(New-ClipCell $x.Detail 'clip path' 100)</tr>")
                 }
                 [void]$h.AppendLine("</table>")
             }
@@ -17544,7 +17566,7 @@ function Invoke-FocusCore {
             if ($pd.Dns.Count -gt 0) {
                 [void]$h.AppendLine("<h4>DNS queries ($($pd.Dns.Count))</h4><table><tr><th>Time</th><th>Query</th><th>Results</th></tr>")
                 foreach ($x in @($pd.Dns | Select-Object -First 25)) {
-                    [void]$h.AppendLine("<tr><td>$(& $esc $x.Time)</td><td class='path'>$(& $esc $x.QueryName)</td><td>$(New-ClipCell $x.QueryResults 'clip path' 100)</td></tr>")
+                    [void]$h.AppendLine("<tr><td>$(& $esc $x.Time)</td><td class='path'>$(& $esc $x.QueryName)</td>$(New-ClipCell $x.QueryResults 'clip path' 100)</tr>")
                 }
                 [void]$h.AppendLine("</table>")
             }
@@ -17586,7 +17608,7 @@ function Invoke-FocusCore {
             if ($pd.Exec.Count -gt 0) {
                 [void]$h.AppendLine("<h4>Execution artifacts ($($pd.Exec.Count)) - prefetch/amcache/BAM/shimcache: when else this binary ran (the no-Sysmon spine)</h4><table><tr><th>Time</th><th>Artifact</th><th>Detail</th></tr>")
                 foreach ($x in @($pd.Exec | Select-Object -First 25)) {
-                    [void]$h.AppendLine("<tr><td>$(& $esc $x.Time)</td><td>$(& $esc $x.Kind)</td><td>$(New-ClipCell $x.Detail 'clip path' 100)</td></tr>")
+                    [void]$h.AppendLine("<tr><td>$(& $esc $x.Time)</td><td>$(& $esc $x.Kind)</td>$(New-ClipCell $x.Detail 'clip path' 100)</tr>")
                 }
                 [void]$h.AppendLine("</table>")
             }
@@ -17594,7 +17616,7 @@ function Invoke-FocusCore {
         if ($chain.Count -gt 0) {
             [void]$h.AppendLine("<h2>Activity chain (master timeline filtered to the entity set, oldest first)</h2><table><tr><th>Timestamp</th><th>Source</th><th>Type</th><th>Actor</th><th>Entity</th><th>Detail</th></tr>")
             foreach ($c in @($chain | Select-Object -First 300)) {
-                [void]$h.AppendLine("<tr><td>$(& $esc $c.Timestamp)</td><td>$(& $esc $c.Source)</td><td>$(& $esc $c.Type)</td><td>$(& $esc $c.Actor)</td><td class='path'>$(& $esc $c.Entity)</td><td>$(New-ClipCell $c.Detail 'clip path' 120)</td></tr>")
+                [void]$h.AppendLine("<tr><td>$(& $esc $c.Timestamp)</td><td>$(& $esc $c.Source)</td><td>$(& $esc $c.Type)</td><td>$(& $esc $c.Actor)</td><td class='path'>$(& $esc $c.Entity)</td>$(New-ClipCell $c.Detail 'clip path' 120)</tr>")
             }
             [void]$h.AppendLine("</table><div class='meta'>Full chain: focus\focus_chain.csv ($($chain.Count) row(s))</div>")
         }
@@ -17636,10 +17658,21 @@ function Invoke-FocusCore {
      var f=t.getAttribute('data-full');
      if(!t.querySelector('.swall')){
       var b=document.createElement('button');b.className='swall';b.type='button';b.textContent='show all';
-      b.addEventListener('click',function(ev){ev.stopPropagation();var sp=t.querySelector('.cpv')||t;var n=parseInt(t.getAttribute('data-prevn'))||120;var open=t.classList.toggle('open');sp.textContent=open?f:(f.length>n?f.substring(0,n)+'...':f);b.textContent=open?'show less':'show all';});
+      b.addEventListener('click',function(ev){ev.stopPropagation();ophModal(f);});
       t.appendChild(b);
      }
     });
+    var omdim=document.createElement('div');omdim.className='omdim';omdim.id='omdim';
+    omdim.innerHTML='<div class="ombox" role="dialog" aria-modal="true"><div class="omh"><b>Full value</b><button type="button" class="omx" aria-label="Close">&times;</button></div><pre class="ompre"></pre><div class="omf"><button type="button" class="ombtn" id="omclose">Close</button><button type="button" class="ombtn" id="omcopy">Copy full value</button></div></div>';
+    document.body.appendChild(omdim);
+    var ompre=omdim.querySelector('.ompre'),omtxt='';
+    function ophModal(full){omtxt=full||'';ompre.textContent=omtxt;omdim.classList.add('on');}
+    function ophModalClose(){omdim.classList.remove('on');}
+    omdim.addEventListener('click',function(e){if(e.target===omdim)ophModalClose();});
+    omdim.querySelector('.omx').addEventListener('click',ophModalClose);
+    omdim.querySelector('#omclose').addEventListener('click',ophModalClose);
+    omdim.querySelector('#omcopy').addEventListener('click',function(){if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(omtxt).then(function(){toast(true,omtxt.length);},function(){toast(false,omtxt.length);});}else{toast(false,omtxt.length);}});
+    document.addEventListener('keydown',function(e){if(e.key==='Escape'&&omdim.classList.contains('on'))ophModalClose();});
     document.addEventListener('click',function(e){
      if(e.target.closest&&e.target.closest('.swall'))return;
      var t=e.target.closest?e.target.closest('td.clip[data-full]'):null;

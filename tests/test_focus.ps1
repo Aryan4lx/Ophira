@@ -14,7 +14,7 @@ $stamp = Get-Date -Format 'HHmmss'
 # v2.73: the engine's interactive From/To window prompts are skipped only when -After/-Before
 # are passed; these harness runs pass neither, so blank-answer the prompts (= no window, the
 # exact pre-v2.73 behavior this suite pins)
-function Read-Host { param([string]$Prompt) return '' }
+function Read-Host { param([System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Prompt')][string]$Prompt) return '' }
 function New-Csv { param($Path, [string[]]$Header, [string[]]$Lines) ($Header + $Lines) | Set-Content -LiteralPath $Path -Encoding UTF8 }
 
 # ============================================================================
@@ -196,6 +196,10 @@ Check "per-instance: guid-joined detail in dossier (dns/dll/reg/file/child)" (($
 Check "per-instance: EID11 file creates joined by guid - dropped files listed" (($html -match 'Files created \(') -and ($html -match 'payload\.dll') -and ($html -match 'DEADBEEF') -and ($html -notmatch 'benign\.txt'))
 Check "per-instance: EID23 file deletes rendered as anti-forensics evidence" (($html -match 'Files deleted \(') -and ($html -match 'logs\.txt') -and ($html -match 'anti-forensics'))
 Check "graph: layered SVG with instance/child/network nodes" (($html -match '<svg') -and ($html -match 'Activity graph') -and ($html -match 'child PID 4900') -and ($html -match 'NET 185\.199\.10\.7:443'))
+# v7.1 regression: 5 dossier builders wrapped New-ClipCell (which already emits its own <td>) in a
+# manual <td>...</td> - nested cells made the parser spawn an extra column and every row in those
+# tables misaligned (user-reported 'view full content breaks'). Pin both sides of the defect.
+Check "dossier: no nested clip cells (v7.1 - callers use New-ClipCell bare)" (($src -notmatch [regex]::Escape('<td>$(New-ClipCell')) -and ($html -notmatch '(?s)<td[^>]*>(?:(?!</td>).)*?<td[^>]*class=.clip'))
 Check "graph: file-drop and delete chips rendered" (($html -match 'DROP payload\.dll') -and ($html -match 'DEL logs\.txt'))
 # v2.48: injection + pipe chips/sections/edges
 Check "injection: CrtIn section - rundll32 injected INTO instance 4812" (($html -match 'Cross-process injection INTO this instance \(1\)') -and ($html -match 'rundll32\.exe') -and ($html -match 'GetProcAddress'))
@@ -286,8 +290,8 @@ $IsAdmin = $true; $Sysmon = $true
 $StartTime = Get-Date; $script:DeltaCount = 0; $script:ShareOk = $false
 $script:EndpointAdmin = $true
 function Test-IsAdmin { $true }
-function Write-CaseLog { param([string]$Message, [string]$Color = 'Gray') }
-function New-ClipCell { param([string]$Text, [string]$TdClass = 'clip path', [int]$Threshold = 120, [int]$MaxFull = 4000) $full = "$Text"; if ($full.Length -gt $MaxFull) { $full = $full.Substring(0, $MaxFull) + '...' }; return $full }
+function Write-CaseLog { param([System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Message')][string]$Message, [System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Color')][string]$Color = 'Gray') }
+function New-ClipCell { param([System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Text')][string]$Text, [System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'TdClass')][string]$TdClass = 'clip path', [System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Threshold')][int]$Threshold = 120, [int]$MaxFull = 4000) $full = "$Text"; if ($full.Length -gt $MaxFull) { $full = $full.Substring(0, $MaxFull) + '...' }; return $full }
 $script:Verdict = Get-CompromiseVerdict
 $null = New-HtmlReport
 $rep = Get-Content -LiteralPath (Join-Path $case 'report.html') -Raw
