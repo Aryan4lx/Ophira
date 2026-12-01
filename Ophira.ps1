@@ -3326,6 +3326,53 @@ function New-EntryPointStory {
     }
 }
 
+function New-PsDecode {
+    # v7.0 (R81): decode encoded payloads out of EID 4104 scriptblocks - the -enc /
+    # FromBase64String shapes, gzip-compressed variants included. Plain scriptblocks never
+    # reach the CSV; decoding alone is evidence, not a verdict.
+    $out = New-Object System.Collections.Generic.List[object]
+    foreach ($e in @(Import-CaseCsv 'powershell_events')) {
+        if ("$($e.Id)" -ne '4104') { continue }
+        $msg = "$($e.Message)"
+        if ($msg -notmatch '(?i)(-enc|encodedcommand|frombase64)') { continue }
+        $b64 = ''; $mk = ''
+        if ($msg -match '(?i)-(?:enc(?:odedcommand)?)\s+([A-Za-z0-9+/=\r\n]{16,})') { $b64 = $Matches[1]; $mk = 'enc-cmd' }
+        elseif ($msg -match "(?i)FromBase64String\(\s*['`"]([A-Za-z0-9+/=\r\n]{16,})['`"]") { $b64 = $Matches[1]; $mk = 'base64-literal' }
+        if (-not $b64) { continue }
+        $b64 = ("$b64" -replace '\s', '')
+        while ($b64.Length % 4 -ne 0) { $b64 += '=' }
+        $bytes = $null
+        try { $bytes = [Convert]::FromBase64String($b64) } catch { continue }
+        if (-not $bytes -or $bytes.Count -lt 8) { continue }
+        $text = ''; $gzNote = ''
+        try {
+            if ($bytes[0] -eq 0x1F -and $bytes[1] -eq 0x8B) {
+                $gzNote = 'gzip '
+                $null = Add-Type -AssemblyName System.IO.Compression -ErrorAction SilentlyContinue
+                $in2 = New-Object IO.MemoryStream (,$bytes)
+                $gz2 = New-Object IO.Compression.GZipStream($in2, [IO.Compression.CompressionMode]::Decompress)
+                $o2 = New-Object IO.MemoryStream
+                $null = $gz2.CopyTo($o2)
+                $text = [Text.Encoding]::UTF8.GetString($o2.ToArray())
+            } else {
+                $uni = [Text.Encoding]::Unicode.GetString($bytes)
+                $print = 0
+                foreach ($ch in $uni.ToCharArray()) { $c2 = [int]$ch; if ($c2 -ge 32 -and $c2 -le 126) { $print++ } }
+                if ($uni.Length -gt 0 -and ($print / $uni.Length) -ge 0.8) { $text = $uni }
+                else { $text = [Text.Encoding]::UTF8.GetString($bytes) }
+            }
+        } catch { $text = '' }
+        if (-not $text) { continue }
+        $mset = @([regex]::Matches($text, '(?i)(invoke-expression|\biex\b|downloadstring|downloadfile|downloaddata|net\.webclient|webclient|start-process|-nop|hidden|bypass|schtasks|reg\s+add|new-service|win32_process|add-type)') | ForEach-Object { "$($_.Value)".ToLower() } | Sort-Object -Unique | Select-Object -First 6)
+        $flat = ("$text" -replace '\r?\n', ' | ')
+        if ($flat.Length -gt 2000) { $flat = $flat.Substring(0, 2000) + '...[truncated]' }
+        $null = $out.Add([pscustomobject]@{ Time = "$($e.TimeCreated)"; Marker = "$gzNote$mk"; Chars = $b64.Length; PayloadMarkers = ($mset -join '; '); Decoded = $flat })
+        if ($out.Count -ge 500) { break }
+    }
+    Save-Rows -Name 'ps_decoded' -Rows $out.ToArray()
+    if ($out.Count -gt 0) { Write-CaseLog "    PS decode: $($out.Count) encoded payload(s) decoded -> csv\ps_decoded.csv (R81)" 'Cyan' }
+}
+
 function Get-ParseNeeds {
     # For every expected artifact that is missing, say WHY and how to finish it
     # (endpoint-only source vs analyst-side re-parse via -Mode Parse).
@@ -5130,6 +5177,96 @@ $script:Modules = @(
                 Write-CaseLog "    MOTW: $($rows.Count) shortcut(s) audited, $web internet/restricted-zone mark(s)$(if ($rows.Count -ge 2000) { ' (capped at 2000)' }) -> csv\motw_shortcuts.csv (R78)" 'Gray'
             }
         } }
+    [pscustomobject]@{ Id = '5.7'; Cat = 'ARTIFACTS'; Name = 'PE header inspection (compile time, sections, entropy, signing)'; Default = $true; Quick = $false;
+        Run = {
+            # v7.0: candidate binaries from the CSVs this same run produced (live processes,
+            # service images) plus amcache when a previous parse left it. Non-Windows dirs
+            # first, 25 files, >40MB skipped - header reads only, files are never executed.
+            $cands = New-Object System.Collections.Generic.List[string]
+            foreach ($p5r in @(Import-CaseCsv 'processes')) {
+                $c5p = "$($p5r.ExecutablePath)"; if (-not $c5p) { $c5p = "$($p5r.Path)" }
+                if ("$c5p" -match '\.(exe|dll|sys|scr|cpl|ocx)$') { $null = $cands.Add("$c5p".Trim('"')) }
+            }
+            foreach ($p5s in @(Import-CaseCsv 'services')) {
+                if ("$($p5s.PathName)" -notmatch '\.(exe|dll|sys|scr|cpl|ocx)') { continue }
+                $c5p = ("$($p5s.PathName)" -replace '^"([^"]+)".*$', '$1') -replace '^(\S+\.(?:exe|dll|sys|scr|cpl|ocx)).*$', '$1'
+                if ("$c5p" -match '^[A-Za-z]:\\') { $null = $cands.Add("$c5p") }
+            }
+            foreach ($p5a in @(Import-CaseCsv 'amcache')) {
+                $c5p = "$($p5a.Path)"; if (-not $c5p) { $c5p = "$($p5a.FullPath)" }
+                if ("$c5p" -match '\.(exe|dll|sys|scr|cpl|ocx)$') { $null = $cands.Add("$c5p".Trim('"')) }
+            }
+            $uniq = @($cands.ToArray() | ForEach-Object { "$_".ToLower() } | Sort-Object -Unique)
+            $ordered = @($uniq | Sort-Object @{e = { if ($_ -like 'c:\windows\*') { 1 } else { 0 } } })
+            $rows = New-Object System.Collections.Generic.List[object]
+            $audited = 0; $tooBig = 0
+            foreach ($c5p in $ordered) {
+                if ($audited -ge 25) { break }
+                $fi = Get-Item -LiteralPath $c5p -ErrorAction SilentlyContinue
+                if (-not $fi) { continue }   # amcache entries are historical - most files are gone
+                if ($fi.Length -gt 40MB) { $tooBig++; continue }
+                $audited++
+                $note = ''; $ct = ''; $ctNote = ''; $nsec = 0; $maxEnt = $null; $nonStd = ''; $certDir = ''; $sigStat = ''; $signer = ''
+                $fs = $null
+                try {
+                    $fs = [IO.File]::Open($c5p, 'Open', 'Read', 'ReadWrite')
+                    $buf = New-Object byte[] ([Math]::Min([long]1048576, $fi.Length))
+                    $null = $fs.Read($buf, 0, $buf.Length)
+                    if ($buf.Length -ge 2 -and $buf[0] -eq 0x4D -and $buf[1] -eq 0x5A) {
+                        $lf = [BitConverter]::ToInt32($buf, 0x3C)
+                        if ($lf -lt 0 -or $lf + 268 -gt $buf.Length -or $buf[$lf] -ne 0x50 -or $buf[$lf + 1] -ne 0x45) { $note = 'bad PE signature/offset' }
+                        else {
+                            $nsec = [BitConverter]::ToUInt16($buf, $lf + 6)
+                            $ts = [BitConverter]::ToUInt32($buf, $lf + 8)
+                            $szOpt = [BitConverter]::ToUInt16($buf, $lf + 20)
+                            try { $ct = [DateTimeOffset]::FromUnixTimeSeconds($ts).UtcDateTime.ToString('yyyy-MM-dd HH:mm') } catch { $ct = '' }
+                            if ($ts -eq 0) { $ctNote = 'epoch-zero compile time' }
+                            elseif ($ct -and [int]($ct.Substring(0, 4)) -gt ((Get-Date).Year + 1)) { $ctNote = 'future compile time' }
+                            elseif ($ct -and [int]($ct.Substring(0, 4)) -lt 1995) { $ctNote = 'pre-1995 compile time' }
+                            $optOff = $lf + 24
+                            $dirOff = if ([BitConverter]::ToUInt16($buf, $optOff) -eq 0x20B) { $optOff + 132 } else { $optOff + 116 }   # security dir = data dir index 4
+                            $certDir = if ([BitConverter]::ToUInt32($buf, $dirOff + 4) -gt 0) { 'Yes' } else { 'No' }
+                            $secTbl = $optOff + $szOpt
+                            for ($si = 0; $si -lt [Math]::Min($nsec, 32); $si++) {
+                                $o = $secTbl + 40 * $si
+                                if ($o + 40 -gt $buf.Length) { break }
+                                $nm = ([Text.Encoding]::ASCII.GetString($buf, $o, 8)).Trim([char]0)
+                                $rawSize = [BitConverter]::ToUInt32($buf, $o + 16)
+                                $rawPtr = [BitConverter]::ToUInt32($buf, $o + 20)
+                                $sChars = [BitConverter]::ToUInt32($buf, $o + 36)
+                                if ("$nm" -and "$nm" -notmatch '^\.[A-Za-z0-9_]{1,7}$') { $nonStd = ("$nonStd $nm").Trim() }
+                                if ((($sChars -band 0x20000000) -ne 0) -and $rawSize -gt 0) {
+                                    # exec section: Shannon entropy over a stride-sampled prefix
+                                    # (sampling keeps the byte loop fast - packing detection is robust to it)
+                                    $take = [int][Math]::Min([long]$rawSize, 524288)
+                                    $secBuf = New-Object byte[] $take
+                                    $fs.Position = $rawPtr
+                                    $got = $fs.Read($secBuf, 0, $take)
+                                    if ($got -gt 8) {
+                                        $step = if ($got -gt 262144) { 4 } else { 1 }
+                                        $freq = New-Object int[] 256
+                                        $tot = 0
+                                        for ($b = 0; $b -lt $got; $b += $step) { $freq[$secBuf[$b]]++; $tot++ }
+                                        $ent = 0.0
+                                        foreach ($f2 in $freq) { if ($f2 -gt 0) { $pr = $f2 / $tot; $ent += -$pr * [Math]::Log($pr, 2) } }
+                                        $ent = [Math]::Round($ent, 2)
+                                        if ($null -eq $maxEnt -or $ent -gt $maxEnt) { $maxEnt = $ent }
+                                    }
+                                }
+                            }
+                            $sign = Get-SignatureInfo $c5p
+                            if ($sign) { $sigStat = "$($sign.Status)"; $signer = "$($sign.Signer)" }
+                        }
+                    } else { $note = 'not a PE (missing MZ)' }
+                } catch { if (-not $note) { $note = 'PE parse error' } }
+                finally { if ($fs) { $fs.Close() } }
+                $packed = ($null -ne $maxEnt -and $maxEnt -ge 7.2 -and $certDir -eq 'No' -and "$sigStat" -notmatch '^Valid$')
+                $rows.Add([pscustomobject]@{ Path = $c5p; SizeMB = [Math]::Round($fi.Length / 1MB, 1); CompileTime = $ct; CompileNote = $ctNote; Sections = $nsec; NonStd = $nonStd; ExecEntropy = $(if ($null -ne $maxEnt) { $maxEnt } else { '' }); CertDir = $certDir; SignStatus = $sigStat; Signer = $signer; PackedUnsigned = $(if ($packed) { 'True' } else { 'False' }); Notes = $note })
+            }
+            Save-Rows -Name 'pe_inspect' -Rows $rows.ToArray()
+            if ($rows.Count -eq 0) { Write-CaseLog '    PE inspect: no binary candidates on disk (or all over the 40MB cap)' 'DarkGray' }
+            else { Write-CaseLog "    PE inspect: $($rows.Count) binary/ies parsed$(if ($tooBig -gt 0) { ", $tooBig over 40MB skipped" }) -> csv\pe_inspect.csv (R80)" 'Gray' }
+        } }
     [pscustomobject]@{ Id = '6.1'; Cat = 'DEFENDER'; Name = 'Defender detections, exclusions, status'; Default = $true; Quick = $true;
         Run = {
             $status = @(); $threats = @(); $prefs = @()
@@ -6826,10 +6963,10 @@ function Get-AttackTacticMap {
     # unmapped technique renders under 'Other' instead of guessing.
     @{
         'T1003' = 'CredAccess'; 'T1003.001' = 'CredAccess'; 'T1003.002' = 'CredAccess'; 'T1003.003' = 'CredAccess'; 'T1003.006' = 'CredAccess'
-        'T1006' = 'Disc'; 'T1021' = 'LatMov'; 'T1021.001' = 'LatMov'; 'T1021.002' = 'LatMov'; 'T1021.003' = 'LatMov'; 'T1021.006' = 'LatMov'; 'T1550.002' = 'LatMov'
+        'T1006' = 'Disc'; 'T1021' = 'LatMov'; 'T1021.001' = 'LatMov'; 'T1021.002' = 'LatMov'; 'T1021.003' = 'LatMov'; 'T1021.006' = 'LatMov'; 'T1027.002' = 'DefEvade'; 'T1550.002' = 'LatMov'
         'T1036' = 'DefEvade'; 'T1036.003' = 'DefEvade'; 'T1036.005' = 'DefEvade'
         'T1041' = 'Exfil'; 'T1047' = 'Exec'; 'T1053.003' = 'Persis'; 'T1053.005' = 'Persis'
-        'T1055' = 'DefEvade'; 'T1055.012' = 'DefEvade'; 'T1059' = 'Exec'; 'T1070.006' = 'DefEvade'
+        'T1055' = 'DefEvade'; 'T1055.012' = 'DefEvade'; 'T1059' = 'Exec'; 'T1059.001' = 'Exec'; 'T1070.006' = 'DefEvade'
         'T1071' = 'C2'; 'T1071.004' = 'C2'; 'T1078' = 'DefEvade'; 'T1082' = 'Disc'; 'T1087' = 'Disc'
         'T1091' = 'LatMov'; 'T1095' = 'C2'; 'T1098' = 'Persis'; 'T1098.004' = 'Persis'; 'T1105' = 'C2'; 'T1110.003' = 'CredAccess'
         'T1136' = 'Persis'
@@ -7016,7 +7153,7 @@ function New-HtmlReport {
     $sbByRule = @{}
     foreach ($d6 in $sbDiff) { $sbByRule["$($d6.Rule)"] = $d6 }
     $sbPrior = 0
-    foreach ($d6 in $sbDiff) { $p6 = [int]"$($d6.PrevSeen)"; if ($p6 -gt $sbPrior) { $sbPrior = $p6 } }
+    foreach ($d6 in $sbDiff) { $p6 = ConvertTo-SafeInt "$($d6.PrevSeen)" 0; if ($p6 -gt $sbPrior) { $sbPrior = $p6 } }
     # v2.93 (C5): hayabusa stamps carry ' +00:00' (and the case is always UTC-normalized by
     # the v2.91 timeline fix) - the suffix is noise in table cells; trim it once here so the
     # sigma table, drill-down JSON and CSV export all render the same clean stamp.
@@ -7135,6 +7272,8 @@ $mruRows = @(Import-CaseCsv 'user_mru.csv')
     $memMfR = @(Import-CaseCsv 'memory_malfind.csv')
     $browserIocR = @(Import-CaseCsv 'ioc_hits_browser.csv')
     $epR = @(Import-CaseCsv 'entry_point')
+$peR = @(Import-CaseCsv 'pe_inspect')
+$psDecR = @(Import-CaseCsv 'ps_decoded')
     # v2.78: reads hoisted here from mid-section bodies - their row counts feed the nav
     $secAll = @(Import-CaseCsv 'security_events')
     $chains = @(Import-CaseCsv 'process_chains')
@@ -7489,7 +7628,7 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
         drivers = $lolHits.Count
         hunt = $huntRows.Count + $liveScan.Count + $reconSessions.Count + $tcorrRows.Count + $consFlags.Count
         entities = $entNav
-        snapshot = $defStatus.Count + $defThreats.Count + $credSweep.Count + $savedCreds.Count + $rdpTgt.Count + $bitsJobs.Count + $memMfR.Count + $browserIocR.Count + $epR.Count + $posture.Count + $radarRows.Count + $aswRows.Count + $mruRows.Count
+        snapshot = $defStatus.Count + $defThreats.Count + $credSweep.Count + $savedCreds.Count + $rdpTgt.Count + $bitsJobs.Count + $memMfR.Count + $browserIocR.Count + $epR.Count + $peR.Count + $psDecR.Count + $posture.Count + $radarRows.Count + $aswRows.Count + $mruRows.Count
         timeline = $tlRows.Count
         posture = $postureNav
         focus = if ($ft) { ConvertTo-SafeInt "$($ft.HitCount)" } else { 0 }
@@ -9301,6 +9440,33 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
         }
         $null = $sb.AppendLine("</table><div class='meta'>Narrative joins browser downloads with execution evidence: URL, referring visits and searches in the 15 min before the download, MOTW origin. Source: csv\entry_point.csv</div>")
     }
+    # v7.0: PE header inspection - binaries still on disk (module 5.7), packing flags first
+    if ($peR.Count -gt 0) {
+        $snapAny = $true
+        $null = $sb.AppendLine("<h3>Binary inspection (PE headers of executables on disk)</h3><table><tr><th>Path</th><th>Compile</th><th>Exec entropy</th><th>Signed</th><th>Flags</th></tr>")
+        Add-CapNote @($peR).Count 15 'pe_inspect' 'Inspected binaries'
+        foreach ($p8 in ($peR | Sort-Object @{e = { if ("$($_.PackedUnsigned)" -eq 'True') { 0 } else { 1 } } } | Select-Object -First 15)) {
+            $p8flags = @()
+            if ("$($p8.PackedUnsigned)" -eq 'True') { $p8flags += 'PACKED-UNSIGNED' }
+            if ("$($p8.CompileNote)") { $p8flags += "$($p8.CompileNote)" }
+            if ("$($p8.NonStd)") { $p8flags += "odd section(s): $($p8.NonStd)" }
+            if ("$($p8.Notes)") { $p8flags += "$($p8.Notes)" }
+            $p8cls = if ("$($p8.PackedUnsigned)" -eq 'True') { 'crit' } elseif ($p8flags.Count -gt 0) { 'med' } else { 'info' }
+            $null = $sb.AppendLine("<tr><td class='path'>$(ConvertTo-HtmlEsc $p8.Path)</td><td>$(ConvertTo-HtmlEsc $p8.CompileTime)</td><td>$(ConvertTo-HtmlEsc "$($p8.ExecEntropy)")</td><td>$(ConvertTo-HtmlEsc "$($p8.SignStatus)")</td><td class='$p8cls'>$(ConvertTo-HtmlEsc ($p8flags -join '; '))</td></tr>")
+        }
+        $null = $sb.AppendLine("</table><div class='meta'>Header reads only - files are never executed. Odd compile times are report-only (reproducible builds fake them); the R80 signal needs exec-section entropy + no certificate + not Authenticode-valid. Source: csv\pe_inspect.csv</div>")
+    }
+    # v7.0: decoded PowerShell payloads (R81 evidence)
+    if ($psDecR.Count -gt 0) {
+        $snapAny = $true
+        $null = $sb.AppendLine("<h3>Decoded PowerShell payloads</h3><table><tr><th>Time</th><th>Encoding</th><th>Markers</th><th>Decoded</th></tr>")
+        Add-CapNote @($psDecR).Count 15 'ps_decoded' 'Decoded payloads'
+        foreach ($d8 in ($psDecR | Select-Object -First 15)) {
+            $d8cl = if ("$($d8.PayloadMarkers)" -match '(?i)downloadstring|downloadfile|downloaddata') { 'crit' } elseif ("$($d8.PayloadMarkers)") { 'med' } else { 'info' }
+            $null = $sb.AppendLine("<tr><td>$(ConvertTo-HtmlEsc $d8.Time)</td><td>$(ConvertTo-HtmlEsc $d8.Marker)</td><td class='$d8cl'>$(ConvertTo-HtmlEsc $d8.PayloadMarkers)</td>$(New-ClipCell $d8.Decoded 'clip cmd' 120)</tr>")
+        }
+        $null = $sb.AppendLine("</table><div class='meta'>-enc / FromBase64String payloads decoded from EID 4104 scriptblocks (gzip variants included). Decoding alone is not a verdict - read the text. Source: csv\ps_decoded.csv</div>")
+    }
     # v2.88: posture is its own anchored section (nav 'Posture') - always rendered so the
     # nav link never goes dead
     $null = $sb.AppendLine("<a name='posture'></a><h2>Security posture (hardening audit)</h2>")
@@ -9871,6 +10037,8 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
         'session_activity'                = '4624 LogonId x 4688/5145 joins - which logon session (human/IP) did what'
         'session_stories'                 = 'Per-session narrative: logon (type/source), lock/unlock + fast-user-switch bookends, session/account activity, and how the session ended'
         'entry_point'                     = 'Entry-point story - how each executed payload arrived: download URL + host, visits/searches beforehand, MOTW origin (module 5.6), execution evidence that saw it'
+        'pe_inspect'                      = 'PE header audit of binaries still on disk - compile time, section names, exec-section entropy, certificate dir, Authenticode status (packing/unsigned flags feed R80)'
+        'ps_decoded'                      = 'Encoded PowerShell payloads (EID 4104 -enc / FromBase64String, gzip variants) with the decoded text and suspicious markers (feeds R81)'
         'attack_chains'                   = 'Correlated attack chains: flagged findings (hunt rules, Sigma, t-corr) stitched into one timeline per account/host - credential -> logon -> execution -> network -> lateral -> persistence'
         'process_chains'                  = 'Ancestry chains for flagged binaries (4688 lineage + live PPID) - how it got there'
         'memory_live_scan'                = 'Flagged-process minidumps + YARA hits found in live memory'
@@ -9896,6 +10064,8 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
         'session_activity'                = 'joins 4688/5145 events - nothing to join when process/share auditing is disabled'
         'session_stories'                 = 'needs interactive/RDP 4624 logons (types 2/7/10) in the window - short windows, server-only collection or non-interactive presets leave none; lock/switch bookends additionally need Other Logon Events auditing'
         'entry_point'                     = 'no browser download matched execution evidence (good news, or the SQLECmd browser parse is pending - see parse_needed.csv; a download with no matching execution leaves no story)'
+        'pe_inspect'                      = 'no binary candidates existed on disk at collection (all amcache references stale and no live processes/services matched, or the module was skipped)'
+        'ps_decoded'                      = 'no encoded payloads in the 4104 scriptblocks (plain script text only - good news; or module 4.2 was not collected)'
         'attack_chains'                   = 'needs multiple flagged findings for the same account/host in one window - a single detection cannot form a chain (the hunt and Sigma sections show those on their own)'
         'rdp_localsession'                = 'no RDP session events (EID 21/22/24/25) in the window - EID 59 rows in this channel are VMware session probes, not RDP activity'
         'rdp_connections'                 = 'no inbound RDP connection events (EID 1149) in the window'
@@ -13975,6 +14145,32 @@ function New-HuntFindings {
     }
     & $trace 'R79' 'Per-account SPN sweep' "security_kerberos: $($r79Rows.Count) rows -> $($r79By.Keys.Count) account(s) scanned"
 
+    # v7.0 (R80): PE header audit - unsigned + exec-section packing indicators on binaries
+    # still on disk. Compile-time oddities stay report-only (reproducible builds fake them
+    # legitimately); entropy + no certificate dir + not Authenticode-valid is the signal.
+    $r80Rows = @(Import-CaseCsv 'pe_inspect')
+    $r80N = 0
+    foreach ($r80r in $r80Rows) {
+        if ("$($r80r.PackedUnsigned)" -ne 'True') { continue }
+        $r80N++
+        & $find 'Unsigned binary with packing indicators' 'medium' "$($r80r.Path)" "exec-section entropy $($r80r.ExecEntropy), no certificate dir, compile $($r80r.CompileTime)$(if ("$($r80r.CompileNote)") { " ($($r80r.CompileNote))" })" 'T1027.002'
+    }
+    & $trace 'R80' 'pe inspect' "pe_inspect: $($r80Rows.Count) binary/ies audited -> $r80N packed-unsigned"
+
+    # v7.0 (R81): encoded PowerShell decoded to a download+exec shape (ps_decoded rows).
+    # Marker-only decodes (e.g. start-process) stay report-only - decoding alone is not evil.
+    $r81Rows = @(Import-CaseCsv 'ps_decoded')
+    $r81N = 0
+    foreach ($r81r in $r81Rows) {
+        $r81m = "$($r81r.PayloadMarkers)".ToLower()
+        if ($r81m -notmatch '(downloadstring|downloadfile|downloaddata)') { continue }
+        if ($r81m -notmatch '(invoke-expression|iex\b|start-process|win32_process)') { continue }
+        $r81N++
+        $r81snip = "$($r81r.Decoded)"
+        & $find 'Decoded PowerShell payload downloads and executes' 'medium' "$($r81r.Marker)" "$($r81r.Time) -> $($r81snip.Substring(0, [Math]::Min(140, $r81snip.Length)))" 'T1059.001'
+    }
+    & $trace 'R81' 'encoded PS payload decode' "powershell_events 4104 -> $($r81Rows.Count) encoded payload(s), $r81N download+exec"
+
     # v6.9 R72: vulnerable-driver blocklist tamper - the zero-write turns off Defender's
     # BYOVD protection (Sigma b8421346, high, unlikely FP). Registry evidence needs Sysmon
     # EID 13; the command surface (reg add ... /d 0) covers hosts without Sysmon. Re-enable
@@ -14728,6 +14924,8 @@ function Get-CompromiseVerdict {
     Add-Cov 'DNS query telemetry (Sysmon EID 22)' (Test-CaseCsv 'sysmon_dns') 4
     Add-Cov 'ADIDNS zone audit (domain DNS wildcard/WPAD)' (Test-CaseCsv 'adidns_records') 2
     Add-Cov 'Internet-origin shortcut audit (MOTW .url/.lnk)' (Test-CaseCsv 'motw_shortcuts') 2
+    Add-Cov 'PE header audit (compile time/sections/entropy/signing)' (Test-CaseCsv 'pe_inspect') 2
+    Add-Cov 'Encoded PowerShell payload decode' (Test-CaseCsv 'ps_decoded') 2
     Add-Cov 'Entity correlation' (Test-CaseCsv 'entities_binaries') 3
     Add-Cov 'Hunt rules' (Test-CaseCsv 'hunt_findings') 3
     Add-Cov 'Audit-CVE telemetry (CveEventWrite)' (Test-CaseCsv 'audit_cve') 1
@@ -15376,6 +15574,7 @@ function Invoke-RegenerateOutputs {
     & $rgStep 'session attribution' 'New-SessionAttribution' { New-SessionAttribution }
     & $rgStep 'session stories' 'New-SessionStories' { New-SessionStories }
     & $rgStep 'entry point' 'New-EntryPointStory' { New-EntryPointStory }
+    & $rgStep 'ps payload decode' 'New-PsDecode' { New-PsDecode }
     & $rgStep 'process lineage' 'New-ProcessChains' { New-ProcessChains }
     & $rgStep 'connection attribution' 'New-ConnectionDns' { New-ConnectionDns }
     & $rgStep 'shimcache exec flags' 'New-ShimcacheExec' { New-ShimcacheExec }
