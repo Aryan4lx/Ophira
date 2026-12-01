@@ -241,10 +241,12 @@ if ($lines4.Count -ge 6100) {
     #    v5.4: Analyze-mode campaign builder pushed rcCol to 8188 - window end 8100 -> 8300
     # v7.0 (P2/R77-R79): +161 upstream lines (tactic map entries, module 3.4 ADIDNS, module 5.6
     #    MOTW, hunt R77-R79, desc/emptyWhy rows)
-    # v7.0 (fleet trend): New-FleetTrend + prev-snapshot in Analyze pushed everything +~110 more;
-    #    window re-centered on markers: procTop 8040, SRUM 8727, chains 8764, rcCol 8907;
-    #    cast guards sit at 6890 (below) and 10326 (above)
-    $region4 = ($lines4[6900..10300] -join "`n")
+    # v7.0 (fleet trend): New-FleetTrend + prev-snapshot in Analyze pushed everything +~110 more
+    # v7.0 (entry point): New-EntryPointStory (~+123 lines at 3207) + report/desc/emptyWhy rows
+    #    shifted the region again; window re-centered on markers: procTop 8183, SRUM 8870,
+    #    chains 8907, rcCol 9055; cast guards sit at 7019 (below) and 10491 (above - the
+    #    try/catch-guarded SRUM byte casts start there, deliberately outside the window)
+    $region4 = ($lines4[7030..10465] -join "`n")
     Check "B5: no bare [int]quoted casts left in the report region" (-not $region4.Contains('[int]"$('))
     Check "B5: no bare [double]quoted casts left in the report region" (-not $region4.Contains('[double]"$('))
     Check "B5: no bare [long]quoted casts left in the report region" (-not $region4.Contains('[long]"$('))

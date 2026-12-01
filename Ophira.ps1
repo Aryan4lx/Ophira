@@ -3204,6 +3204,128 @@ function Invoke-BrowserIocXref {
     if (@($hits).Count -gt 0) { Write-CaseLog "    BROWSER IOC HITS: $(@($hits).Count) domain(s) from your IOC list in browser history -> csv\ioc_hits_browser.csv" 'Red' }
 }
 
+function New-EntryPointStory {
+    # v7.0: entry-point narrative - for each downloaded-and-executed file (R4 exec
+    # semantics, rebuilt here so the builder runs in any regen order), gather the delivery
+    # story: download URL + host, browser visits in the 15 min before the download started,
+    # search terms in the same window, MOTW origin (module 5.6), and which execution
+    # sources saw the file. Report narrative only - R4 already raises the finding.
+    $dl = @(Import-CaseCsv 'browser_downloads')
+    if ($dl.Count -eq 0) { return }
+    $execLeaf = @{}
+    $execPath = @{}
+    $execByLeaf = @{}
+    foreach ($src in @('amcache', 'prefetch_parsed', 'execution_timeline', 'processes')) {
+        foreach ($r in @(Import-CaseCsv $src)) {
+            foreach ($pn in @('Path', 'Executable', 'FullPath', 'Name', 'App')) {
+                $p2 = $r.PSObject.Properties[$pn]
+                if ($p2 -and "$($p2.Value)") {
+                    $ev = "$($p2.Value)".ToLower().Trim()
+                    $n = ''
+                    try { $n = (Split-Path $ev -Leaf) } catch { $n = $ev }
+                    if ($n -match '\.(exe|dll|ps1|bat|js|hta|scr|msi|lnk|vbs)$') {
+                        $execLeaf[$n] = $true
+                        $ed = ''
+                        try { $ed = (Split-Path $ev -Parent) } catch { $ed = '' }
+                        if ($ed) { $execPath[($ev -replace '/', '\')] = $true }
+                        if (-not $execByLeaf.ContainsKey($n)) { $execByLeaf[$n] = New-Object System.Collections.Generic.List[string] }
+                        $null = $execByLeaf[$n].Add($src)
+                    }
+                    break
+                }
+            }
+        }
+    }
+    $hist = @(Import-CaseCsv 'browser_history')
+    $srch = @(Import-CaseCsv 'browser_searches')
+    $motw = @(Import-CaseCsv 'motw_shortcuts')
+    $rows = New-Object System.Collections.Generic.List[object]
+    $seen = @{}
+    foreach ($r in $dl) {
+        $tp = ''
+        foreach ($pn in @('TargetFilePath', 'TargetPath', 'DownloadPath', 'FullPath', 'Path')) {
+            $p2 = $r.PSObject.Properties[$pn]
+            if ($p2 -and "$($p2.Value)") { $tp = "$($p2.Value)"; break }
+        }
+        if (-not $tp) { continue }
+        $n = ''
+        try { $n = (Split-Path $tp -Leaf).ToLower() } catch { $n = $tp.ToLower() }
+        if (-not $n -or $n -notmatch '\.(exe|dll|ps1|bat|js|hta|scr|msi|lnk|vbs)$') { continue }
+        $key = $tp.ToLower().Trim() -replace '/', '\'
+        if ($seen.ContainsKey($key)) { continue }
+        $hasDir = ($tp -match '^[A-Za-z]:\\|^\\\\')
+        $via = $null
+        if ($hasDir -and $execPath.ContainsKey($key)) { $via = $execByLeaf[$n] }
+        elseif (-not $hasDir -and $execLeaf.ContainsKey($n)) { $via = $execByLeaf[$n] }
+        if (-not $via) { continue }
+        $seen[$key] = $true
+        $url = ''
+        foreach ($pn in @('DownloadURL', 'TabURL', 'URL')) {
+            $p2 = $r.PSObject.Properties[$pn]
+            if ($p2 -and "$($p2.Value)") { $url = "$($p2.Value)"; break }
+        }
+        $urlHost = ''
+        $um = [regex]::Match($url, '^(?i)https?://([^/:]+)')
+        if ($um.Success) { $urlHost = $um.Groups[1].Value.ToLower() }
+        $dlRaw = ''
+        foreach ($pn in @('StartDateTime', 'StartTime', 'EndDateTime', 'LastAccessDateTime')) {
+            $p2 = $r.PSObject.Properties[$pn]
+            if ($p2 -and "$($p2.Value)") { $dlRaw = "$($p2.Value)"; break }
+        }
+        $dlT = Get-InvariantDate $dlRaw
+        $hosts = @{}
+        $terms = @{}
+        if ($dlT -ne [datetime]::MinValue) {
+            $w0 = $dlT.AddMinutes(-15); $w1 = $dlT.AddMinutes(2)
+            foreach ($h in $hist) {
+                $ht = Get-InvariantDate "$($h.LastVisitDateTime)"
+                if ($ht -eq [datetime]::MinValue -or $ht -lt $w0 -or $ht -gt $w1) { continue }
+                $hm = [regex]::Match("$($h.URL)", '^(?i)https?://([^/:]+)')
+                if ($hm.Success) { $k = $hm.Groups[1].Value.ToLower(); if (-not $hosts.ContainsKey($k)) { $hosts[$k] = 0 }; $hosts[$k]++ }
+            }
+            foreach ($s2 in $srch) {
+                $st = Get-InvariantDate "$($s2.LastVisitDateTime)"
+                if ($st -eq [datetime]::MinValue -or $st -lt $w0 -or $st -gt $w1) { continue }
+                $t2 = "$($s2.KeywordSearchTerm)".Trim()
+                if ($t2) { $terms[$t2] = $true }
+            }
+        }
+        $motwBits = @()
+        foreach ($m2 in $motw) {
+            $mt = ''
+            foreach ($pn in @('Target', 'Path')) {
+                $p2 = $m2.PSObject.Properties[$pn]
+                if ($p2 -and "$($p2.Value)") { $mt = "$($p2.Value)"; break }
+            }
+            if (-not $mt) { continue }
+            try { if ((Split-Path $mt -Leaf).ToLower() -ne $n) { continue } } catch { continue }
+            foreach ($pn in @('HostUrl', 'ReferrerUrl')) {
+                $p2 = $m2.PSObject.Properties[$pn]
+                if ($p2 -and "$($p2.Value)") { $motwBits += "$($p2.Value)" }
+            }
+        }
+        $motwBits = @($motwBits | Sort-Object -Unique)
+        $referred = ''
+        if ($hosts.Count -gt 0) {
+            $referred = (($hosts.GetEnumerator() | Sort-Object -Property @{ Expression = { $_.Value }; Descending = $true }, @{ Expression = { $_.Name } } | Select-Object -First 3 | ForEach-Object { if ($_.Value -gt 1) { "$($_.Name) ($($_.Value) visits)" } else { $_.Name } }) -join '; ')
+        }
+        $termStr = (($terms.Keys | Sort-Object) -join "', '")
+        $viaStr = (@($via | Sort-Object -Unique)) -join '; '
+        $parts = @()
+        if ($urlHost) { $parts += "downloaded from $urlHost" }
+        if ($referred) { $parts += "visited $referred beforehand" }
+        if ($termStr) { $parts += "searched '$termStr' beforehand" }
+        if ($motwBits.Count -gt 0) { $parts += 'MOTW origin confirms the download chain' }
+        if ($parts.Count -eq 0) { $parts += 'execution evidence matches a browser download' }
+        $parts += "executed per $viaStr"
+        $rows.Add([pscustomobject]@{ File = $n; Url = $url; UrlHost = $urlHost; Downloaded = $dlRaw; ReferredFrom = $referred; SearchTerms = $termStr; MotwOrigin = ($motwBits -join '; '); ExecutedVia = $viaStr; Story = ($parts -join '; ') })
+    }
+    if ($rows.Count -gt 0) {
+        Save-Rows -Name 'entry_point' -Rows @($rows.ToArray())
+        Write-CaseLog "    entry point: $($rows.Count) delivery story/ies -> csv\entry_point.csv" 'Cyan'
+    }
+}
+
 function Get-ParseNeeds {
     # For every expected artifact that is missing, say WHY and how to finish it
     # (endpoint-only source vs analyst-side re-parse via -Mode Parse).
@@ -7012,6 +7134,7 @@ $mruRows = @(Import-CaseCsv 'user_mru.csv')
     foreach ($pr in $procSnap) { $pk9 = "$($pr.PID)"; if ($pk9 -and -not $nameByPid.ContainsKey($pk9)) { $nameByPid[$pk9] = "$($pr.Name)" } }
     $memMfR = @(Import-CaseCsv 'memory_malfind.csv')
     $browserIocR = @(Import-CaseCsv 'ioc_hits_browser.csv')
+    $epR = @(Import-CaseCsv 'entry_point')
     # v2.78: reads hoisted here from mid-section bodies - their row counts feed the nav
     $secAll = @(Import-CaseCsv 'security_events')
     $chains = @(Import-CaseCsv 'process_chains')
@@ -7366,7 +7489,7 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
         drivers = $lolHits.Count
         hunt = $huntRows.Count + $liveScan.Count + $reconSessions.Count + $tcorrRows.Count + $consFlags.Count
         entities = $entNav
-        snapshot = $defStatus.Count + $defThreats.Count + $credSweep.Count + $savedCreds.Count + $rdpTgt.Count + $bitsJobs.Count + $memMfR.Count + $browserIocR.Count + $posture.Count + $radarRows.Count + $aswRows.Count + $mruRows.Count
+        snapshot = $defStatus.Count + $defThreats.Count + $credSweep.Count + $savedCreds.Count + $rdpTgt.Count + $bitsJobs.Count + $memMfR.Count + $browserIocR.Count + $epR.Count + $posture.Count + $radarRows.Count + $aswRows.Count + $mruRows.Count
         timeline = $tlRows.Count
         posture = $postureNav
         focus = if ($ft) { ConvertTo-SafeInt "$($ft.HitCount)" } else { 0 }
@@ -9167,6 +9290,17 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
         }
         $null = $sb.AppendLine("</table><div class='meta'>A visit is not proof of compromise - but phishing/initial-access often starts here. Source: csv\ioc_hits_browser.csv</div>")
     }
+    # v7.0: entry-point story - the 'how did it get in' narrative per downloaded-and-executed
+    # file (the R4 hunt rule carries the finding; this renders the delivery story)
+    if ($epR.Count -gt 0) {
+        $snapAny = $true
+        $null = $sb.AppendLine("<h3>Entry point (how the payload arrived)</h3><table><tr><th>File</th><th>Story</th><th>Downloaded</th></tr>")
+        Add-CapNote @($epR).Count 20 'entry_point' 'Entry-point stories'
+        foreach ($e3 in ($epR | Select-Object -First 20)) {
+            $null = $sb.AppendLine("<tr><td class='path'>$(ConvertTo-HtmlEsc $e3.File)</td><td>$(ConvertTo-HtmlEsc $e3.Story)</td><td>$(ConvertTo-HtmlEsc $e3.Downloaded)</td></tr>")
+        }
+        $null = $sb.AppendLine("</table><div class='meta'>Narrative joins browser downloads with execution evidence: URL, referring visits and searches in the 15 min before the download, MOTW origin. Source: csv\entry_point.csv</div>")
+    }
     # v2.88: posture is its own anchored section (nav 'Posture') - always rendered so the
     # nav link never goes dead
     $null = $sb.AppendLine("<a name='posture'></a><h2>Security posture (hardening audit)</h2>")
@@ -9736,6 +9870,7 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
         'iis_anomalies'                   = 'IIS anomalies: error bursts, suspicious URIs, POSTs to upload paths, headless POSTs'
         'session_activity'                = '4624 LogonId x 4688/5145 joins - which logon session (human/IP) did what'
         'session_stories'                 = 'Per-session narrative: logon (type/source), lock/unlock + fast-user-switch bookends, session/account activity, and how the session ended'
+        'entry_point'                     = 'Entry-point story - how each executed payload arrived: download URL + host, visits/searches beforehand, MOTW origin (module 5.6), execution evidence that saw it'
         'attack_chains'                   = 'Correlated attack chains: flagged findings (hunt rules, Sigma, t-corr) stitched into one timeline per account/host - credential -> logon -> execution -> network -> lateral -> persistence'
         'process_chains'                  = 'Ancestry chains for flagged binaries (4688 lineage + live PPID) - how it got there'
         'memory_live_scan'                = 'Flagged-process minidumps + YARA hits found in live memory'
@@ -9760,6 +9895,7 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
         'process_chains'                  = 'built from 4688 events - with process auditing disabled almost no lineage is recoverable'
         'session_activity'                = 'joins 4688/5145 events - nothing to join when process/share auditing is disabled'
         'session_stories'                 = 'needs interactive/RDP 4624 logons (types 2/7/10) in the window - short windows, server-only collection or non-interactive presets leave none; lock/switch bookends additionally need Other Logon Events auditing'
+        'entry_point'                     = 'no browser download matched execution evidence (good news, or the SQLECmd browser parse is pending - see parse_needed.csv; a download with no matching execution leaves no story)'
         'attack_chains'                   = 'needs multiple flagged findings for the same account/host in one window - a single detection cannot form a chain (the hunt and Sigma sections show those on their own)'
         'rdp_localsession'                = 'no RDP session events (EID 21/22/24/25) in the window - EID 59 rows in this channel are VMware session probes, not RDP activity'
         'rdp_connections'                 = 'no inbound RDP connection events (EID 1149) in the window'
@@ -15239,6 +15375,7 @@ function Invoke-RegenerateOutputs {
     & $rgStep 'entity correlation' 'New-EntityCorrelation' { New-EntityCorrelation }
     & $rgStep 'session attribution' 'New-SessionAttribution' { New-SessionAttribution }
     & $rgStep 'session stories' 'New-SessionStories' { New-SessionStories }
+    & $rgStep 'entry point' 'New-EntryPointStory' { New-EntryPointStory }
     & $rgStep 'process lineage' 'New-ProcessChains' { New-ProcessChains }
     & $rgStep 'connection attribution' 'New-ConnectionDns' { New-ConnectionDns }
     & $rgStep 'shimcache exec flags' 'New-ShimcacheExec' { New-ShimcacheExec }
