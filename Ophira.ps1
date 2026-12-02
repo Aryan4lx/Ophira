@@ -139,8 +139,13 @@ by a responder during early triage / threat hunting.
     or case folder) to merge into the fleet report. Default: current folder.
 
 .PARAMETER ParsePath
-    Case to operate on for Parse, Focus/Process, Timeline and Share: an
-    OPHIRA_*.zip or its unzipped folder. Prompts when omitted.
+Case to operate on for Parse, Focus/Process, Timeline and Share: an
+OPHIRA_*.zip or its unzipped folder. Prompts when omitted.
+
+.PARAMETER VerifyPath
+Verify mode: case folder or OPHIRA_*.zip whose manifest.txt is re-hashed
+and compared against the files on disk (chain-of-custody check).
+Prompts when omitted.
 
 .PARAMETER ProcessName
     Focus/Process mode: the seed entity - a process name, PID, path, hash,
@@ -344,7 +349,7 @@ by a responder during early triage / threat hunting.
 
 [CmdletBinding()]
 param(
-    [ValidateSet('Collect', 'Deploy', 'Analyze', 'Setup', 'Links', 'UpdateRules', 'Tune', 'Parse', 'Process', 'Timeline', 'Canary', 'Focus', 'Watch', 'SeedIocs', 'Share', 'Delta', 'Help')]
+    [ValidateSet('Collect', 'Deploy', 'Analyze', 'Setup', 'Links', 'UpdateRules', 'Tune', 'Parse', 'Process', 'Timeline', 'Canary', 'Focus', 'Watch', 'SeedIocs', 'Share', 'Delta', 'Verify', 'Help')]
     [string]$Mode = 'Collect',
     [string]$CaseID = "",
     [string]$Analyst = "",
@@ -370,6 +375,7 @@ param(
     [int]$MaxThreads = 8,
     [string]$AnalyzePath = '.',
     [string]$ParsePath = '',
+    [string]$VerifyPath = '',
     [string]$ProcessName = '',
     [string]$After = '',
     [string]$Before = '',
@@ -16926,6 +16932,117 @@ function Invoke-DeltaMode {
     return $true
 }
 
+function Get-ManifestDrift {
+    # v7.0: chain-of-custody check for -Mode Verify. Parses manifest.txt rows in the exact
+    # New-CaseManifest format ('{0,-70} {1,12} {2}' -f rel, size, sha256), re-hashes each file
+    # under BaseDir, and reports changed/missing/extra. The PACKAGE SHA256 line (appended by
+    # New-Package AFTER the zip was closed, so it exists only in the case-dir copy) is checked
+    # against the sibling zip when present. MEMORY/UPLOADED/header lines cannot match the row
+    # shape (no 64-hex tail after a size field) and are ignored.
+    param([string]$ManifestPath, [string]$BaseDir)
+    $res = [pscustomobject]@{
+        Total = 0; Ok = 0; Missing = 0; Changed = 0; Extra = 0
+        ZipOk = $null; ZipDetail = ''
+        Rows = (New-Object System.Collections.Generic.List[object])
+    }
+    if (-not (Test-Path -LiteralPath $ManifestPath)) { return $res }
+    $rxRow = [regex]'^(.+?) +(\d+) +([0-9A-F]{64})\s*$'
+    $rxZip = [regex]'^PACKAGE SHA256 \(([^)]+)\): ([0-9A-Fa-f]{64})'
+    $inManifest = @{}
+    foreach ($line in @(Get-Content -LiteralPath $ManifestPath -ErrorAction SilentlyContinue)) {
+        $m = $rxRow.Match($line)
+        if (-not $m.Success) {
+            $mz = $rxZip.Match($line)
+            if ($mz.Success) {
+                $zp = Join-Path $BaseDir $mz.Groups[1].Value
+                if (Test-Path -LiteralPath $zp) {
+                    $zh = ''
+                    try { $zh = (Get-FileHash -LiteralPath $zp -Algorithm SHA256).Hash } catch { }
+                    $res.ZipOk = ($zh -eq $mz.Groups[2].Value.ToUpper())
+                    $res.ZipDetail = if ($res.ZipOk) { "$($mz.Groups[1].Value) hash matches the manifest" } else { "$($mz.Groups[1].Value) hash does NOT match the manifest" }
+                } else {
+                    $res.ZipOk = $false
+                    $res.ZipDetail = "$($mz.Groups[1].Value) (manifest PACKAGE line) not found on disk"
+                }
+            }
+            continue
+        }
+        $rel = $m.Groups[1].Value
+        $size = 0; try { $size = [long]$m.Groups[2].Value } catch { }
+        $hash = $m.Groups[3].Value
+        $res.Total++
+        $inManifest[$rel] = $true
+        $p = Join-Path $BaseDir $rel
+        $status = 'ok'; $detail = ''
+        if (-not (Test-Path -LiteralPath $p)) {
+            $status = 'missing'; $res.Missing++
+        } else {
+            $fi = Get-Item -LiteralPath $p
+            if ($fi.Length -ne $size) {
+                $status = 'changed'; $detail = "size $($fi.Length) != manifest $size"; $res.Changed++
+            } else {
+                $h = ''
+                try { $h = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash } catch { $status = 'changed'; $detail = 'hash error'; $res.Changed++ }
+                if ($status -eq 'ok' -and $h -ne $hash) { $status = 'changed'; $detail = 'SHA256 mismatch'; $res.Changed++ }
+            }
+            if ($status -eq 'ok') { $res.Ok++ }
+        }
+        $res.Rows.Add([pscustomobject]@{ Rel = $rel; Status = $status; Detail = $detail })
+    }
+    $disk = @(Get-ChildItem -LiteralPath $BaseDir -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'manifest.txt' -and $_.Name -notmatch '\.zip$' })
+    $root = $BaseDir
+    try { $root = (Get-Item -LiteralPath $BaseDir).FullName } catch { }
+    foreach ($f in $disk) {
+        $rel = $f.FullName.Substring($root.Length + 1)
+        if (-not $inManifest.ContainsKey($rel)) { $res.Extra++ }
+    }
+    return $res
+}
+
+function Invoke-VerifyMode {
+    # v7.0: analyst-side chain-of-custody verification - re-hash every file a case manifest
+    # lists and report drift (changed/missing/extra). Read-only; works on case folders and
+    # OPHIRA_*.zip packages (the zip is adopted through Open-CaseSession, so the INNER
+    # manifest's per-file rows are what gets verified).
+    param([string]$Path)
+    Write-Host ""
+    Write-Host "=== Verify case integrity (manifest chain-of-custody) ===" -ForegroundColor Cyan
+    if (-not $Path) { $Path = (Read-Host "  Case folder or OPHIRA_*.zip path").Trim(' "') }
+    if (-not (Test-Path -LiteralPath $Path)) { Write-Host "  case not found: $Path" -ForegroundColor Red; return $false }
+    $meta = Open-CaseSession -Path $Path
+    if (-not $meta) { return $false }
+    $mf = Join-Path $script:CaseDir 'manifest.txt'
+    if (-not (Test-Path -LiteralPath $mf)) {
+        Write-Host "  no manifest.txt in this case - nothing to verify (pre-v2.80 collection?)" -ForegroundColor Yellow
+        return $false
+    }
+    Write-Host "  Case: $($meta.Computer)  collected $($meta.StartedUTC)" -ForegroundColor Gray
+    $r = Get-ManifestDrift -ManifestPath $mf -BaseDir $script:CaseDir
+    if ($r.Total -eq 0) {
+        Write-Host "  manifest has no per-file rows - nothing to verify" -ForegroundColor Yellow
+        return $false
+    }
+    if ($null -ne $r.ZipOk) {
+        $zc = if ($r.ZipOk) { 'Green' } else { 'Red' }
+        Write-Host "  Package zip: $($r.ZipDetail)" -ForegroundColor $zc
+    }
+    $bad = $r.Changed + $r.Missing
+    if ($bad -eq 0) {
+        Write-Host ("  VERIFY OK: {0} file(s) match the manifest" -f $r.Ok) -ForegroundColor Green
+    } else {
+        Write-Host ("  VERIFY FAILED: {0} changed, {1} missing of {2} manifest row(s)" -f $r.Changed, $r.Missing, $r.Total) -ForegroundColor Red
+        foreach ($row in @($r.Rows.ToArray() | Where-Object { $_.Status -ne 'ok' } | Select-Object -First 20)) {
+            Write-Host ("    {0}: {1}{2}" -f $row.Status.ToUpper(), $row.Rel, $(if ($row.Detail) { " ($($row.Detail))" })) -ForegroundColor Yellow
+        }
+        if ($bad -gt 20) { Write-Host "    ... and $($bad - 20) more" -ForegroundColor DarkYellow }
+    }
+    if ($r.Extra -gt 0) {
+        Write-Host ("  {0} file(s) on disk are not in the manifest (analyst-side rebuild artifacts are expected)" -f $r.Extra) -ForegroundColor DarkGray
+    }
+    Write-Host "  manifest: manifest.txt in $($script:CaseDir)" -ForegroundColor DarkGray
+    return ($bad -eq 0)
+}
+
 function Invoke-ParseMode {
     # Analyst-side completion: run THIS kit's parsers over a case's raw\ evidence and
     # regenerate everything the endpoint couldn't finish (tool missing, .NET gap, skipped module).
@@ -19349,6 +19466,7 @@ if ($Mode -ne 'Collect') {
         'SeedIocs' { Invoke-SeedIocsMode -Value $SeedValue | Out-Null }
         'Share' { Invoke-ShareMode -CasePath $ParsePath -OutDir $SharePath -ShareZip:$ShareZip }
         'Delta' { Invoke-DeltaMode -Path $ParsePath -Baseline $DeltaPath | Out-Null }
+        'Verify' { Invoke-VerifyMode -Path $VerifyPath | Out-Null }
         'Canary' { Invoke-CanaryMode -KeepLogging:$KeepLogging -Target $CanaryTarget -TargetUser $CanaryTargetUser | Out-Null }
     }
     # v2.51: opt-in verdict exit codes (-ExitVerdict): Parse/Collect regenerate the verdict in-session

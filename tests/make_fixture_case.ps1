@@ -100,5 +100,18 @@ Write-Csv 'defender' 'defender_events' @(
     [pscustomobject]@{ Time = (Stamp -14).ToString(); EventId = 1117; Detail = 'Microsoft Defender Antivirus has taken action to protect this machine from malicious software. Name: Trojan:Win32/Xray.D!MTB ID: 281653 Severity: High Status: Quarantined' }
 )
 
+# ---- manifest.txt (New-CaseManifest row format: rel padded 70, size right 12, sha256) ----
+# v7.0: fixture cases carry a real chain-of-custody manifest so -Mode Verify E2E works.
+$mfLines = New-Object System.Collections.Generic.List[string]
+$mfLines.Add('Ophira v7.0 fixture manifest')
+$mfLines.Add('')
+$mfLines.Add(('{0,-70} {1,12} SHA256' -f 'File', 'SizeBytes'))
+$root = (Get-Item -LiteralPath $Dest).FullName
+foreach ($f in (Get-ChildItem -LiteralPath $Dest -Recurse -File | Where-Object { $_.Name -ne 'manifest.txt' } | Sort-Object FullName)) {
+    $h = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash
+    $mfLines.Add(('{0,-70} {1,12} {2}' -f $f.FullName.Substring($root.Length + 1), $f.Length, $h))
+}
+[IO.File]::WriteAllLines((Join-Path $Dest 'manifest.txt'), $mfLines.ToArray(), (New-Object System.Text.UTF8Encoding($false)))
+
 Write-Host "Fixture case written -> $Dest (xray.exe story, fixed clock $($T0.ToString('yyyy-MM-dd HH:mm')))"
 exit 0

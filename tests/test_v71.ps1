@@ -425,7 +425,7 @@ if (-not $hasExport) { Check 'T5.0 New-ExportPack exists' $false } else {
 Check 'T5.11 wiring: regen step + case-root export names + report link' ($script:src -match "'export pack'" -and $script:src -match 'l2t_timeline\.csv' -and $script:src -match 'ioc_package\.csv' -and $script:src -match '(l2t_timeline\.csv.*Timeline Explorer|log2timeline-format)')
 
 Write-Host '== T6 -Mode Delta (analyst compare) ==' -ForegroundColor Cyan
-Check 'T6.1 Delta in the Mode ValidateSet' ($script:src -match "'Share', 'Delta', 'Help'|'SeedIocs', 'Share', 'Delta', 'Help'")
+Check 'T6.1 Delta in the Mode ValidateSet' ($script:src -match "'Share', 'Delta', 'Help'|'SeedIocs', 'Share', 'Delta', 'Verify', 'Help'")
 Check 'T6.2 dispatch case wires Invoke-DeltaMode' ($script:src -match "'Delta' \{ Invoke-DeltaMode")
 $hasDeltaMode = $true
 try { . ([ScriptBlock]::Create((Get-Fn 'Invoke-DeltaMode'))) } catch { $hasDeltaMode = $false }
