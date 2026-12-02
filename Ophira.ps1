@@ -7882,7 +7882,9 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
         drivers = $lolHits.Count
         hunt = $huntRows.Count + $liveScan.Count + $reconSessions.Count + $tcorrRows.Count + $consFlags.Count
         entities = $entNav
-        snapshot = $defStatus.Count + $defThreats.Count + $credSweep.Count + $savedCreds.Count + $rdpTgt.Count + $bitsJobs.Count + $memMfR.Count + $browserIocR.Count + $epR.Count + $peR.Count + $psDecR.Count + $posture.Count + $radarRows.Count + $aswRows.Count + $mruRows.Count
+        snapshot = $defStatus.Count + $defThreats.Count + $credSweep.Count + $savedCreds.Count + $rdpTgt.Count + $bitsJobs.Count + $memMfR.Count + $posture.Count + $radarRows.Count + $aswRows.Count + $mruRows.Count
+        payload = $browserIocR.Count + $epR.Count + $peR.Count + $psDecR.Count
+        pscmds = $psCmds.Count
         timeline = $tlRows.Count
         posture = $postureNav
         focus = if ($ft) { ConvertTo-SafeInt "$($ft.HitCount)" } else { 0 }
@@ -7893,6 +7895,7 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
         logons = 'Logons'; sessions = 'Session stories'; chains = 'Attack chains'; useract = 'User activity'; persistence = 'Persistence'; filesystem = 'File system'; beacons = 'Beaconing'
         network = 'Network'; drivers = 'Drivers'; hunt = 'Hunt'; entities = 'Entities'
         snapshot = 'Snapshot'; posture = 'Posture'; timeline = 'Timeline'; focus = 'Focus'; recommendations = 'Recommendations'
+        pscmds = 'Recovered commands'; payload = 'Payload story'
         evidence = 'Evidence index'
     }
     # v2.89: grouped sidebar (Velociraptor/Defender-style reading guide) - groups cluster
@@ -7900,7 +7903,7 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
     # is pinned by test_v266 B1.
     $navGroups = [ordered]@{
         'Overview' = @('verdict','activity','leads','coverage')
-        'Findings' = @('attack','ioc','tactics','yara','processes','sigma','hunt')
+        'Findings' = @('attack','ioc','tactics','yara','processes','sigma','pscmds','hunt','payload')
         'Context' = @('logons','sessions','chains','useract','entities','persistence','filesystem','beacons','network','drivers')
         'Host state' = @('snapshot','posture','timeline','focus')
         'Reference' = @('recommendations','evidence')
@@ -8737,8 +8740,10 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
     }
 
     # ---------- recovered attacker commands ----------
+    # v7.0: always-rendered (nav 'Recovered commands') - an absent ps_decoded_commands.csv
+    # gets an honest empty line instead of a dead nav link
+    $null = $sb.AppendLine("<a name='pscmds'></a><h2>Recovered attacker commands (base64/obfuscated PowerShell)</h2>")
     if ($psCmds.Count -gt 0) {
-        $null = $sb.AppendLine("<a name='pscmds'></a><h2>Recovered attacker commands (base64/obfuscated PowerShell)</h2>")
         $null = $sb.AppendLine("<table><tr><th>Time</th><th>Source event</th><th>Decoded content</th></tr>")
         foreach ($c in ($psCmds | Select-Object -First 30)) {
             $t = if ($c.PSObject.Properties['Timestamp']) { $c.Timestamp } else { '' }
@@ -8750,9 +8755,10 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
             if (-not $txt) { $txt = ($c.PSObject.Properties | ForEach-Object { "$($_.Value)" }) -join ' ' }
             $null = $sb.AppendLine("<tr><td>$(ConvertTo-HtmlEsc $t)</td><td>$(ConvertTo-HtmlEsc $src)</td>$(New-ClipCell -Text $txt -TdClass 'clip path' -Threshold 400)</tr>")
         }
-        # v2.68 (B13): N == M must not imply hidden rows - "First 30" when 30 == total
         $psCap = if ($psCmds.Count -gt 30) { "First 30 of $($psCmds.Count)" } else { "All $($psCmds.Count)" }
         $null = $sb.AppendLine("</table><div class='meta'>$psCap recovered commands (hayabusa extract-base64 over the exported PowerShell event logs). Source: csv\ps_decoded_commands.csv</div>")
+    } else {
+        $null = $sb.AppendLine("<div class='meta'>No base64/obfuscated PowerShell recovered from the exported event logs - the hayabusa extract-base64 pass needs the PowerShell operational log present at collection time (see Coverage). Source: csv\ps_decoded_commands.csv</div>")
     }
 
     # ---------- hunt findings ----------
@@ -8939,6 +8945,64 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
             $null = $sb.AppendLine("<tr><td class='path'>$(ConvertTo-HtmlEsc $l.Process)</td><td>$(ConvertTo-HtmlEsc $l.PID)</td><td>$(ConvertTo-HtmlEsc $l.Verdict)</td><td class='path'>$(ConvertTo-HtmlEsc $l.Dump)</td><td>$($l.DumpMB)</td><td class='$hCls'><b>$(ConvertTo-HtmlEsc $l.YaraHits)</b></td></tr>")
         }
         $null = $sb.AppendLine("</table><div class='meta'>Minidumps contain unpacked/injected code - YARA hits here mean the pattern lives in MEMORY even if disk scans missed it. Dumps ship in raw\minidumps\ and open in Volatility. Source: csv\memory_live_scan.csv</div>")
+    }
+
+    # ---------- payload arrival & execution evidence ----------
+    # v7.0: promoted out of 'Host snapshot' into its own always-rendered nav section - the
+    # delivery story (browser IOC visits, entry point, PE audit, decoded payloads) is
+    # findings-grade reading, not point-in-time host state.
+    $null = $sb.AppendLine("<a name='payload'></a><h2>Payload arrival & execution evidence</h2>")
+    $null = $sb.AppendLine("<div class='meta'>How the payload got in and what it looked like on disk and in the shell - browser visits of IOC-listed domains, the download-to-execution story, PE header audits, decoded scriptblocks.</div>")
+    $payAny = $false
+    if ($browserIocR.Count -gt 0) {
+        $payAny = $true
+        $null = $sb.AppendLine("<h3>Browser history IOC hits (visited IOC-listed domains)</h3><table><tr><th>Domain</th><th>URL</th><th>Title</th></tr>")
+        Add-CapNote @($browserIocR).Count 20 'ioc_hits_browser' 'Browser IOC visits'
+        foreach ($b2 in ($browserIocR | Select-Object -First 20)) {
+            $null = $sb.AppendLine("<tr><td class='crit'>$(ConvertTo-HtmlEsc $b2.Indicator)</td><td class='path'>$(ConvertTo-HtmlEsc $b2.URL)</td><td>$(ConvertTo-HtmlEsc $b2.Title)</td></tr>")
+        }
+        $null = $sb.AppendLine("</table><div class='meta'>A visit is not proof of compromise - but phishing/initial-access often starts here. Source: csv\ioc_hits_browser.csv</div>")
+    }
+    # v7.0: entry-point story - the 'how did it get in' narrative per downloaded-and-executed
+    # file (the R4 hunt rule carries the finding; this renders the delivery story)
+    if ($epR.Count -gt 0) {
+        $payAny = $true
+        $null = $sb.AppendLine("<h3>Entry point (how the payload arrived)</h3><table><tr><th>File</th><th>Story</th><th>Downloaded</th></tr>")
+        Add-CapNote @($epR).Count 20 'entry_point' 'Entry-point stories'
+        foreach ($e3 in ($epR | Select-Object -First 20)) {
+            $null = $sb.AppendLine("<tr><td class='path'>$(ConvertTo-HtmlEsc $e3.File)</td><td>$(ConvertTo-HtmlEsc $e3.Story)</td><td>$(ConvertTo-HtmlEsc $e3.Downloaded)</td></tr>")
+        }
+        $null = $sb.AppendLine("</table><div class='meta'>Narrative joins browser downloads with execution evidence: URL, referring visits and searches in the 15 min before the download, MOTW origin. Source: csv\entry_point.csv</div>")
+    }
+    # v7.0: PE header inspection - binaries still on disk (module 5.7), packing flags first
+    if ($peR.Count -gt 0) {
+        $payAny = $true
+        $null = $sb.AppendLine("<h3>Binary inspection (PE headers of executables on disk)</h3><table><tr><th>Path</th><th>Compile</th><th>Exec entropy</th><th>Signed</th><th>Flags</th></tr>")
+        Add-CapNote @($peR).Count 15 'pe_inspect' 'Inspected binaries'
+        foreach ($p8 in ($peR | Sort-Object @{e = { if ("$($_.PackedUnsigned)" -eq 'True') { 0 } else { 1 } } } | Select-Object -First 15)) {
+            $p8flags = @()
+            if ("$($p8.PackedUnsigned)" -eq 'True') { $p8flags += 'PACKED-UNSIGNED' }
+            if ("$($p8.CompileNote)") { $p8flags += "$($p8.CompileNote)" }
+            if ("$($p8.NonStd)") { $p8flags += "odd section(s): $($p8.NonStd)" }
+            if ("$($p8.Notes)") { $p8flags += "$($p8.Notes)" }
+            $p8cls = if ("$($p8.PackedUnsigned)" -eq 'True') { 'crit' } elseif ($p8flags.Count -gt 0) { 'med' } else { 'info' }
+            $null = $sb.AppendLine("<tr><td class='path'>$(ConvertTo-HtmlEsc $p8.Path)</td><td>$(ConvertTo-HtmlEsc $p8.CompileTime)</td><td>$(ConvertTo-HtmlEsc "$($p8.ExecEntropy)")</td><td>$(ConvertTo-HtmlEsc "$($p8.SignStatus)")</td><td class='$p8cls'>$(ConvertTo-HtmlEsc ($p8flags -join '; '))</td></tr>")
+        }
+        $null = $sb.AppendLine("</table><div class='meta'>Header reads only - files are never executed. Odd compile times are report-only (reproducible builds fake them); the R80 signal needs exec-section entropy + no certificate + not Authenticode-valid. Source: csv\pe_inspect.csv</div>")
+    }
+    # v7.0: decoded PowerShell payloads (R81 evidence)
+    if ($psDecR.Count -gt 0) {
+        $payAny = $true
+        $null = $sb.AppendLine("<h3>Decoded PowerShell payloads</h3><table><tr><th>Time</th><th>Encoding</th><th>Markers</th><th>Decoded</th></tr>")
+        Add-CapNote @($psDecR).Count 15 'ps_decoded' 'Decoded payloads'
+        foreach ($d8 in ($psDecR | Select-Object -First 15)) {
+            $d8cl = if ("$($d8.PayloadMarkers)" -match '(?i)downloadstring|downloadfile|downloaddata') { 'crit' } elseif ("$($d8.PayloadMarkers)") { 'med' } else { 'info' }
+            $null = $sb.AppendLine("<tr><td>$(ConvertTo-HtmlEsc $d8.Time)</td><td>$(ConvertTo-HtmlEsc $d8.Marker)</td><td class='$d8cl'>$(ConvertTo-HtmlEsc $d8.PayloadMarkers)</td>$(New-ClipCell $d8.Decoded 'clip cmd' 120)</tr>")
+        }
+        $null = $sb.AppendLine("</table><div class='meta'>-enc / FromBase64String payloads decoded from EID 4104 scriptblocks (gzip variants included). Decoding alone is not a verdict - read the text. Source: csv\ps_decoded.csv</div>")
+    }
+    if (-not $payAny) {
+        $null = $sb.AppendLine("<div class='meta'>No browser IOC hits, entry-point stories, binary audits or decoded payloads in this collection - these need browser history, MOTW shortcuts and the PowerShell event log present at collection time (see Coverage).</div>")
     }
 
     # ---------- logon & account analysis ----------
@@ -9761,53 +9825,6 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
             $null = $sb.AppendLine("<tr><td class='crit'>$(ConvertTo-HtmlEsc $m.Process)</td><td>$(ConvertTo-HtmlEsc $m.PID)</td><td>$(ConvertTo-HtmlEsc $m.Protection)</td></tr>")
         }
         $null = $sb.AppendLine("</table><div class='meta'>Malfind flags VAD regions with RWX attributes - verify with a full memory workup (false positives possible for legit packed software). Source: csv\memory_malfind.csv</div>")
-    }
-    if ($browserIocR.Count -gt 0) {
-        $snapAny = $true
-        $null = $sb.AppendLine("<h3>Browser history IOC hits (visited IOC-listed domains)</h3><table><tr><th>Domain</th><th>URL</th><th>Title</th></tr>")
-        Add-CapNote @($browserIocR).Count 20 'ioc_hits_browser' 'Browser IOC visits'
-        foreach ($b2 in ($browserIocR | Select-Object -First 20)) {
-            $null = $sb.AppendLine("<tr><td class='crit'>$(ConvertTo-HtmlEsc $b2.Indicator)</td><td class='path'>$(ConvertTo-HtmlEsc $b2.URL)</td><td>$(ConvertTo-HtmlEsc $b2.Title)</td></tr>")
-        }
-        $null = $sb.AppendLine("</table><div class='meta'>A visit is not proof of compromise - but phishing/initial-access often starts here. Source: csv\ioc_hits_browser.csv</div>")
-    }
-    # v7.0: entry-point story - the 'how did it get in' narrative per downloaded-and-executed
-    # file (the R4 hunt rule carries the finding; this renders the delivery story)
-    if ($epR.Count -gt 0) {
-        $snapAny = $true
-        $null = $sb.AppendLine("<h3>Entry point (how the payload arrived)</h3><table><tr><th>File</th><th>Story</th><th>Downloaded</th></tr>")
-        Add-CapNote @($epR).Count 20 'entry_point' 'Entry-point stories'
-        foreach ($e3 in ($epR | Select-Object -First 20)) {
-            $null = $sb.AppendLine("<tr><td class='path'>$(ConvertTo-HtmlEsc $e3.File)</td><td>$(ConvertTo-HtmlEsc $e3.Story)</td><td>$(ConvertTo-HtmlEsc $e3.Downloaded)</td></tr>")
-        }
-        $null = $sb.AppendLine("</table><div class='meta'>Narrative joins browser downloads with execution evidence: URL, referring visits and searches in the 15 min before the download, MOTW origin. Source: csv\entry_point.csv</div>")
-    }
-    # v7.0: PE header inspection - binaries still on disk (module 5.7), packing flags first
-    if ($peR.Count -gt 0) {
-        $snapAny = $true
-        $null = $sb.AppendLine("<h3>Binary inspection (PE headers of executables on disk)</h3><table><tr><th>Path</th><th>Compile</th><th>Exec entropy</th><th>Signed</th><th>Flags</th></tr>")
-        Add-CapNote @($peR).Count 15 'pe_inspect' 'Inspected binaries'
-        foreach ($p8 in ($peR | Sort-Object @{e = { if ("$($_.PackedUnsigned)" -eq 'True') { 0 } else { 1 } } } | Select-Object -First 15)) {
-            $p8flags = @()
-            if ("$($p8.PackedUnsigned)" -eq 'True') { $p8flags += 'PACKED-UNSIGNED' }
-            if ("$($p8.CompileNote)") { $p8flags += "$($p8.CompileNote)" }
-            if ("$($p8.NonStd)") { $p8flags += "odd section(s): $($p8.NonStd)" }
-            if ("$($p8.Notes)") { $p8flags += "$($p8.Notes)" }
-            $p8cls = if ("$($p8.PackedUnsigned)" -eq 'True') { 'crit' } elseif ($p8flags.Count -gt 0) { 'med' } else { 'info' }
-            $null = $sb.AppendLine("<tr><td class='path'>$(ConvertTo-HtmlEsc $p8.Path)</td><td>$(ConvertTo-HtmlEsc $p8.CompileTime)</td><td>$(ConvertTo-HtmlEsc "$($p8.ExecEntropy)")</td><td>$(ConvertTo-HtmlEsc "$($p8.SignStatus)")</td><td class='$p8cls'>$(ConvertTo-HtmlEsc ($p8flags -join '; '))</td></tr>")
-        }
-        $null = $sb.AppendLine("</table><div class='meta'>Header reads only - files are never executed. Odd compile times are report-only (reproducible builds fake them); the R80 signal needs exec-section entropy + no certificate + not Authenticode-valid. Source: csv\pe_inspect.csv</div>")
-    }
-    # v7.0: decoded PowerShell payloads (R81 evidence)
-    if ($psDecR.Count -gt 0) {
-        $snapAny = $true
-        $null = $sb.AppendLine("<h3>Decoded PowerShell payloads</h3><table><tr><th>Time</th><th>Encoding</th><th>Markers</th><th>Decoded</th></tr>")
-        Add-CapNote @($psDecR).Count 15 'ps_decoded' 'Decoded payloads'
-        foreach ($d8 in ($psDecR | Select-Object -First 15)) {
-            $d8cl = if ("$($d8.PayloadMarkers)" -match '(?i)downloadstring|downloadfile|downloaddata') { 'crit' } elseif ("$($d8.PayloadMarkers)") { 'med' } else { 'info' }
-            $null = $sb.AppendLine("<tr><td>$(ConvertTo-HtmlEsc $d8.Time)</td><td>$(ConvertTo-HtmlEsc $d8.Marker)</td><td class='$d8cl'>$(ConvertTo-HtmlEsc $d8.PayloadMarkers)</td>$(New-ClipCell $d8.Decoded 'clip cmd' 120)</tr>")
-        }
-        $null = $sb.AppendLine("</table><div class='meta'>-enc / FromBase64String payloads decoded from EID 4104 scriptblocks (gzip variants included). Decoding alone is not a verdict - read the text. Source: csv\ps_decoded.csv</div>")
     }
     # v2.88: posture is its own anchored section (nav 'Posture') - always rendered so the
     # nav link never goes dead
