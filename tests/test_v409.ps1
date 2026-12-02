@@ -1,4 +1,4 @@
-# Test v7.0 feature 4b: attack-chain posture section (Get-AttackStageMap + report render)
+﻿# Test v7.0 feature 4b: attack-chain posture section (Get-AttackStageMap + report render)
 # Drift guard: every hunt rule name inventoried from the source must map to >= 1 stage,
 # same pattern as the tactic-map guard in test_v71.
 $script:src = Get-Content (Join-Path $PSScriptRoot '..\Ophira.ps1') -Raw
@@ -25,8 +25,8 @@ try {
     Invoke-Expression (Get-Fn 'Get-AttackStageMap')
     $stages = Get-AttackStageMap
 } catch { $mapOk = $false; Write-Host "  map threw: $($_.Exception.Message)" -ForegroundColor Red }
-Check 'A1 Get-AttackStageMap exists with 9 ordered stages' ($mapOk -and @($stages).Count -eq 9)
-$expected = @('Initial access', 'Execution', 'Persistence', 'Privilege escalation', 'Defense evasion', 'Credential access', 'Discovery', 'Lateral movement', 'Command and control')
+Check 'A1 Get-AttackStageMap exists with 10 ordered stages' ($mapOk -and @($stages).Count -eq 10)
+$expected = @('Initial access', 'Execution', 'Persistence', 'Privilege escalation', 'Defense evasion', 'Credential access', 'Discovery', 'Lateral movement', 'Command and control', 'Impact')
 Check 'A2 stage names and order' (@($stages | ForEach-Object { $_.Stage }) -join '|' -eq ($expected -join '|'))
 Check 'A3 stage regexes all non-empty' (@($stages | Where-Object { -not "$($_.Pat)" }).Count -eq 0)
 
@@ -55,3 +55,4 @@ Check 'C5 meta explains empty-vs-clean honestly' ($script:src.Contains("an empty
 
 Write-Host ''
 if ($failN -eq 0) { Write-Host "test_v409: ALL PASS ($passN)" -ForegroundColor Green } else { Write-Host "test_v409: $passN passed, $failN FAILED" -ForegroundColor Red; exit 1 }
+

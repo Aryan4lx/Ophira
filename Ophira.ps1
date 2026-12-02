@@ -3373,6 +3373,37 @@ function New-PsDecode {
     if ($out.Count -gt 0) { Write-CaseLog "    PS decode: $($out.Count) encoded payload(s) decoded -> csv\ps_decoded.csv (R81)" 'Cyan' }
 }
 
+function New-HostsEntries {
+    # v7.0 (R86): structured hosts-file entries. The raw copy (raw\net\hosts.txt) has
+    # existed since v1 - this parses it ANALYST-SIDE so every existing case gains the
+    # audit retroactively; an endpoint-supplied hosts_entries.csv wins if one appears.
+    # Defaults (localhost family on loopback) are dropped; everything else is kept for
+    # the R86 scan (security-domain blockers, redirects) and the report table.
+    $rows = @()
+    $existing = @(Import-CaseCsv 'hosts_entries')
+    $raw = Join-Path $RawDir 'net\hosts.txt'
+    if ($existing.Count -gt 0) { $rows = $existing }
+    elseif (Test-Path -LiteralPath $raw) {
+        foreach ($l in (Get-Content -LiteralPath $raw -ErrorAction SilentlyContinue)) {
+            $line = "$l".Trim()
+            if (-not $line -or $line.StartsWith('#')) { continue }
+            $note = ''
+            if ($line -match '^(.*?)\s*#\s*(.*)$') { $line = $Matches[1].Trim(); $note = $Matches[2].Trim() }
+            $t = @($line -split '\s+') | Where-Object { $_ }
+            if ($t.Count -lt 2) { continue }
+            $ip = "$($t[0])".ToLower()
+            foreach ($h in ($t | Select-Object -Skip 1)) {
+                $hn = "$h".ToLower()
+                if ($hn -match '^(localhost|localhost\.localdomain|local|broadcasthost|ip6-localhost|ip6-loopback|ip6-mcastprefix|ip6-allnodes|ip6-allrouters)$' -and $ip -match '^(127\.|::1)') { continue }
+                $rows += [pscustomobject]@{ Ip = $ip; Host = $hn; Note = $note }
+            }
+        }
+    }
+    Save-Rows -Name 'hosts_entries' -Rows $rows
+    if ($rows.Count -gt 0) { Write-CaseLog "    hosts entries: $($rows.Count) non-default entr(ies) -> csv\hosts_entries.csv (R86)" 'Gray' }
+    return @($rows)
+}
+
 function Get-ParseNeeds {
     # For every expected artifact that is missing, say WHY and how to finish it
     # (endpoint-only source vs analyst-side re-parse via -Mode Parse).
@@ -6992,7 +7023,7 @@ function Get-AttackTacticMap {
         'T1505.003' = 'Persis'; 'T1543.003' = 'Persis'; 'T1546.003' = 'Persis'; 'T1547.001' = 'Persis'; 'T1547.009' = 'Persis'
         'T1548.002' = 'PrivEsc'; 'T1553.002' = 'DefEvade'; 'T1557' = 'CredAccess'
         'T1558' = 'CredAccess'; 'T1558.003' = 'CredAccess'; 'T1558.004' = 'CredAccess'
-        'T1562.001' = 'DefEvade'; 'T1564.004' = 'DefEvade'; 'T1566.001' = 'InitAccess'; 'T1572' = 'C2'; 'T1574.002' = 'DefEvade'; 'T1584.002' = 'ResDevDev'
+        'T1562.001' = 'DefEvade'; 'T1564.004' = 'DefEvade'; 'T1565.001' = 'Impact'; 'T1566.001' = 'InitAccess'; 'T1572' = 'C2'; 'T1574.002' = 'DefEvade'; 'T1584.002' = 'ResDevDev'
     }
 }
 
@@ -7007,11 +7038,12 @@ function Get-AttackStageMap {
         [pscustomobject]@{ Stage = 'Execution';            Pat = 'Decoded PowerShell|LOLBin service|MUICache|USB|Typed|Off-hours|Mass binary|WMI-spawned shell|BITS|System process with wrong parent|Downloaded then executed' }
         [pscustomobject]@{ Stage = 'Persistence';          Pat = 'Run[ -]key|ADIDNS|Startup|Scheduled task|TaskCache|Service binary|Service install preceded|RDP ServiceDll|SSH authorized_keys|WMI (event subscription|temporary)' }
         [pscustomobject]@{ Stage = 'Privilege escalation'; Pat = 'UAC bypass|Vulnerable driver' }
-        [pscustomobject]@{ Stage = 'Defense evasion';      Pat = 'Defender|Renamed LOLBin|Misplaced|side-load|Test-signing|Integrity checks|Code integrity policy|Timestomping|File creation time|Timestamp anomaly|Hidden|Sysmon configuration|Process image tampering|Direct volume access|ShimCache|packing indicators|ADS on executable|Cross-process injection|Known-bad name pattern|Lookalike|Svchost masquerade' }
+        [pscustomobject]@{ Stage = 'Defense evasion';      Pat = 'Defender|Renamed LOLBin|Misplaced|side-load|Test-signing|Integrity checks|Code integrity policy|Hosts file blocks|Timestomping|File creation time|Timestamp anomaly|Hidden|Sysmon configuration|Process image tampering|Direct volume access|ShimCache|packing indicators|ADS on executable|Cross-process injection|Known-bad name pattern|Lookalike|Svchost masquerade' }
         [pscustomobject]@{ Stage = 'Credential access';    Pat = 'LSASS|AS-REP|Kerberoasting|Password spray|DCSync|ntds\.dit|NTLM clear-text|Kerberos ticket' }
         [pscustomobject]@{ Stage = 'Discovery';            Pat = 'Discovery command storm|Account lifecycle|Recon tool burst' }
         [pscustomobject]@{ Stage = 'Lateral movement';     Pat = 'Admin-share|SPN sweep|PsExec|atexec|wmiexec|Remote privileged logon|Service installed minutes after a remote|WinRM|Kerberos ticket issued' }
         [pscustomobject]@{ Stage = 'Command and control';  Pat = 'C2-style|DNS tunneling|DGA|NXDomain|Known-bad pattern in DNS|Suspicious-TLD|DoH|Remote-access|Named pipe|Web traffic anomaly|Upload-dominant' }
+        [pscustomobject]@{ Stage = 'Impact';               Pat = 'Hosts file redirects|data destruction|ransom|wipe' }
     )
 }
 
@@ -7291,6 +7323,7 @@ function New-HtmlReport {
     $brute = @(Import-CaseCsv 'security_bruteforce_candidates.csv')
     $pubConns = @(Import-CaseCsv 'flash_public_connections.csv')
     $connDns = @(Import-CaseCsv 'connections_dns.csv')
+    $hostsE = @(Import-CaseCsv 'hosts_entries.csv')
     $amcHits = @(Import-CaseCsv 'ioc_hits_amcache.csv')
     $yaraHits = @(Import-CaseCsv 'yara_hits.csv')
     $beacons = @(Import-CaseCsv 'beacon_candidates.csv')
@@ -9421,6 +9454,14 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
     } else {
         $null = $sb.AppendLine("<div class='meta'>No public IP connections at collection time.</div>")
     }
+    if ($hostsE.Count -gt 0) {
+        $null = $sb.AppendLine("<h3>Hosts file (non-default entries)</h3><table><tr><th>IP</th><th>Maps to</th><th>Comment in file</th></tr>")
+        Add-CapNote @($hostsE).Count 15 'hosts_entries' 'Hosts-file entries'
+        foreach ($h9 in ($hostsE | Select-Object -First 15)) {
+            $null = $sb.AppendLine("<tr><td>$(ConvertTo-HtmlEsc $h9.Ip)</td><td class='path'>$(ConvertTo-HtmlEsc $h9.Host)</td><td>$(ConvertTo-HtmlEsc $h9.Note)</td></tr>")
+        }
+        $null = $sb.AppendLine("</table><div class='meta'>Entries outside the Windows defaults: loopback blocks of AV/telemetry domains and pinned addresses are the tells (R86 scans both). Legit uses exist - dev pins, split-horizon DNS, telemetry-block scripts. Source: csv\hosts_entries.csv (parsed from raw\net\hosts.txt)</div>")
+    }
 
     # ---------- driver check ----------
     $null = $sb.AppendLine("<a name='drivers'></a><h2>Driver check (LOLDrivers)</h2>")
@@ -10056,6 +10097,7 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
 'laps_state'                     = 'Local admin password solution (LAPS) state - rotation capability on this host'
     'defender_posture'               = 'Defender ASR (attack-surface reduction) rules and their mode - a hardening snapshot, not detections'
         'connections_dns'                 = 'Public connections resolved via the DNS cache (CNAME chains walked) - what each remote IP actually was'
+        'hosts_entries'                   = 'Hosts-file entries outside the defaults - domain blocks (AV/telemetry) and redirects (pinned addresses), analyst audit for resolution tampering (R86)'
         'adidns_records'                  = 'ADIDNS zone audit - dnsNode record names from the domain DNS partitions; wildcard (*) or wpad entries are resolution-hijack poison shapes (R77)'
         'motw_shortcuts'                  = 'Internet-origin shortcut audit - .url/.lnk under user profiles with their Mark-of-the-Web zone, source URL and launch target; ZoneId 3/4 means the file was delivered from the internet (R78)'
         'arp_table'                       = 'ARP cache - hosts on the local segment'
@@ -10270,6 +10312,7 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
         'ads_findings'                    = 'no non-Zone.Identifier alternate data streams on the checked on-disk executables (empty is good)'
         'arp_table'                       = 'no ARP neighbors - the host is isolated/offline or the cache was just flushed (a just-booted host looks the same)'
         'autoruns_runkeys'                = 'no Run/RunOnce values in any hive - common on lean servers (empty is good); verify the sweep covered HKLM, every loaded user hive and Active Setup StubPaths'
+        'hosts_entries'                   = 'hosts file has only default entries (good) - or no raw copy was collected; check raw\net\hosts.txt manually when absent'
         'autoruns_startup_folders'        = 'no Startup-folder entries for any user (empty is good - most clean workstations look like this)'
         'bam_lastexec'                    = 'no BAM/DAM last-execution entries - the key is absent where SysMain never tracked user sessions, or no interactive session ran programs'
         'profile_list'                    = 'no interactive-user profiles found (ProfileList empty) - services-only host or access denied to the hive'
@@ -14427,6 +14470,26 @@ function New-HuntFindings {
     }
     & $trace 'R85' 'CI policy toggle (registry)' "sysmon_registry CI Options EID13 -> $r85N disable write(s)"
 
+    # v7.0 R86: hosts-file tamper - entries mapping security-vendor/telemetry domains to
+    # loopback are an impairment tell (also seen wholesale in cracked-software blocker
+    # lists); a domain pinned to any OTHER address redirects it away from its real host
+    # (bank phishing, AV-block-by-redirect). Defaults stay silent; the producer
+    # (New-HostsEntries) feeds this from raw\net\hosts.txt.
+    $r86Rows = @(Import-CaseCsv 'hosts_entries')
+    $r86N = 0
+    foreach ($r86r in $r86Rows) {
+        $r86h = "$($r86r.Host)".Trim().ToLower(); $r86ip = "$($r86r.Ip)".Trim()
+        if (-not $r86h) { continue }
+        if ($r86h -match '(?i)(virustotal|malwarebytes|defender|windowsupdate|eset|kaspersky|symantec|norton|mcafee|sophos|avast|bitdefender|trend\s?micro|f-secure|drweb|comodo|crowdstrike|sentinelone|carbon\s?black|cylance|fireeye|mandiant|qualys|tenable)' -and $r86ip -match '^(127\.|0\.0\.0\.0$|::1$)') {
+            $r86N++
+            & $find 'Hosts file blocks security domains' 'high' $r86h "$r86h -> $r86ip (AV/telemetry blocker; cracked-software blocker lists do this wholesale - review the full file)" 'T1562.001'
+        } elseif ($r86ip -notmatch '^(127\.|0\.0\.0\.0$|::1$)') {
+            $r86N++
+            & $find 'Hosts file redirects a domain' 'medium' $r86h "$r86h -> $r86ip (pinned away from its real address - phishing/dev/license pins; verify the target)" 'T1565.001'
+        }
+    }
+    & $trace 'R86' 'hosts file tamper' "hosts_entries: $($r86Rows.Count) non-default entr(ies) -> $r86N finding(s)"
+
     # v6.9 R72: vulnerable-driver blocklist tamper - the zero-write turns off Defender's
     # BYOVD protection (Sigma b8421346, high, unlikely FP). Registry evidence needs Sysmon
     # EID 13; the command surface (reg add ... /d 0) covers hosts without Sysmon. Re-enable
@@ -14988,7 +15051,7 @@ function Get-CompromiseVerdict {
         elseif ("$($a7.action)" -match '(?i)^override$' -and "$($a7.rank)" -match '^[0-4]$') { $annOverride = $a7 }
     }
     if ($annFp.Count -gt 0) { $hunt = @($hunt | Where-Object { -not $annFp.ContainsKey((Get-FindingKey $_)) }) }
-    $huntHi = @($hunt | Where-Object { "$($_.Severity)" -eq 'high' -and "$($_.Rule)" -match 'Renamed LOLBin|side-load|Downloaded then executed|LSASS access|LSASS dump|secretsdump|ntdsutil|RunAsPPL|LOLBin service binary|Hidden run-key valuename write|Test-signing enabled|Integrity checks disabled|Code integrity policy disabled|Office app spawned|proxy-execution|Admin-share|Defender (real-time|exclusion)|DCSync|Password spray|Web server spawned|Remote-access tunnel|ServiceDll tamper|authorized_keys|Svchost masquerade|Cross-process injection|C2-style named pipe|image tampering|Direct volume access|WMI event subscription|Sysmon configuration changed|Lookalike system binary|Misplaced system binary|Known-bad name pattern|vulnerable driver blocklist|ADIDNS wildcard|Internet-origin shortcut launching an interpreter' })   # v7.0: +ADIDNS wildcard (R77 resolution hijack); v6.8: +vulnerable driver blocklist (R72 BYOVD tamper); v6.5: +LOLBin service binary (R68); v6.4: +LSASS dump/secretsdump/ntdsutil/RunAsPPL (R64-R66 credential-dump family)
+    $huntHi = @($hunt | Where-Object { "$($_.Severity)" -eq 'high' -and "$($_.Rule)" -match 'Renamed LOLBin|side-load|Downloaded then executed|LSASS access|LSASS dump|secretsdump|ntdsutil|RunAsPPL|LOLBin service binary|Hidden run-key valuename write|Test-signing enabled|Integrity checks disabled|Code integrity policy disabled|Hosts file blocks security domains|Office app spawned|proxy-execution|Admin-share|Defender (real-time|exclusion)|DCSync|Password spray|Web server spawned|Remote-access tunnel|ServiceDll tamper|authorized_keys|Svchost masquerade|Cross-process injection|C2-style named pipe|image tampering|Direct volume access|WMI event subscription|Sysmon configuration changed|Lookalike system binary|Misplaced system binary|Known-bad name pattern|vulnerable driver blocklist|ADIDNS wildcard|Internet-origin shortcut launching an interpreter' })   # v7.0: +ADIDNS wildcard (R77 resolution hijack); v6.8: +vulnerable driver blocklist (R72 BYOVD tamper); v6.5: +LOLBin service binary (R68); v6.4: +LSASS dump/secretsdump/ntdsutil/RunAsPPL (R64-R66 credential-dump family)
     # v2.64: EcsConfigs-only 5007 exclusion - Features\EcsConfigs is Defender's tamper-protected,
     # platform-managed cloud-config key (rewritten on every engine sync), NOT a user-set exclusion.
     # A 'Defender exclusion configuration changed' finding that only touches EcsConfigs paths is
@@ -15220,6 +15283,7 @@ function Get-CompromiseVerdict {
     Add-Cov 'PE header audit (compile time/sections/entropy/signing)' (Test-CaseCsv 'pe_inspect') 2
     Add-Cov 'Encoded PowerShell payload decode' (Test-CaseCsv 'ps_decoded') 2
     Add-Cov 'Service-install / remote-logon correlation' (Test-CaseCsv 'system_new_services') 2
+    Add-Cov 'Hosts-file audit (redirects/blocks)' (Test-CaseCsv 'hosts_entries') 2
     Add-Cov 'Entity correlation' (Test-CaseCsv 'entities_binaries') 3
     Add-Cov 'Hunt rules' (Test-CaseCsv 'hunt_findings') 3
     Add-Cov 'Audit-CVE telemetry (CveEventWrite)' (Test-CaseCsv 'audit_cve') 1
@@ -15936,6 +16000,7 @@ function Invoke-RegenerateOutputs {
     & $rgStep 'execution stacks' 'New-ExecStacks' { New-ExecStacks }
     & $rgStep 'recon sessions' 'New-ReconSessions' { New-ReconSessions }
     & $rgStep 'srum egress totals' 'New-SrumAppTotals' { New-SrumAppTotals }
+    & $rgStep 'hosts entries' 'New-HostsEntries' { New-HostsEntries | Out-Null }
     & $rgStep 'hunt findings' 'New-HuntFindings' { New-HuntFindings }
     & $rgStep 'temporal correlation' 'New-TCorr' { New-TCorr }
     & $rgStep 'attack chains' 'New-AttackChains' { New-AttackChains }

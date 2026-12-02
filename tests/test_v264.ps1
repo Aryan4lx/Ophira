@@ -1,4 +1,4 @@
-# test_v264.ps1 - truth pack v2: escalation gate (>=3 distinct weight-2s) + stored-WiFi demotion
+﻿# test_v264.ps1 - truth pack v2: escalation gate (>=3 distinct weight-2s) + stored-WiFi demotion
 #                  + Task 2 signal quality fixes A3 (PS-profile skeletons) A4 (dateless Defender
 #                  remnant) A5 (EcsConfigs-only 5007 hunt FP) A6 (lone sub-8 HIGH process)
 #                  + Task 3: A7 coverage as honest fraction (N/M sources) + A8 clean-check
@@ -113,10 +113,10 @@ Check "credential signal detail carries Item: Detail from the HIGH row only" ($c
 
 # scenario 6: no-signal case unchanged - rank 1 at coverage >= 40
 $script:fixtureRows = @{}
-# v2.64: coverage is now an honest fraction (collected weight / total possible weight, 187
-# across the 41 Add-Cov entries after v7.0's ADIDNS/MOTW/PE-inspect/PS-decode/service-install audits at weight 2)
+# v2.64: coverage is now an honest fraction (collected weight / total possible weight, 189
+# across the 42 Add-Cov entries after v7.0's ADIDNS/MOTW/PE-inspect/PS-decode/hosts-fiall audits at weight 2)
 # - the rank-0->1 floor still needs >= 40%, so the fixture collects 5 sources + the evtx export
-# dir (77/187 -> 41%)
+# dir (77/189 -> 41%)
 $script:presentCsvs = @('flash_process_scored', 'hayabusa_timeline', 'autoruns_runkeys', 'amcache', 'prefetch_index')
 $v6 = Get-CompromiseVerdict
 $script:presentCsvs = @()
@@ -218,24 +218,24 @@ $vA6c = Get-CompromiseVerdict
 Check "A6: HIGH score 6 + YARA hit present -> corroborated, weight 2" (@($vA6c.Signals | Where-Object { $_.Signal -eq 'Process anomaly verdict HIGH' -and $_.Weight -eq 2 -and $_.Count -eq 1 }).Count -eq 1)
 
 # ---- A7: coverage as an honest fraction (denominator = total possible weight, N/M sources) ----
-# Add-Cov table: 41 entries, total possible weight 187 (v2.94 recyclebin/shellbags/jumplist at weight 2; v7.0 added ADIDNS + MOTW + PE-inspect + PS-decode + service-install correlation audits at weight 2). The raw\evtx dir created above always
+# Add-Cov table: 42 entries, total possible weight 189 (v2.94 recyclebin/shellbags/jumplist at weight 2; v7.0 added ADIDNS + MOTW + PE-inspect + PS-decode + service-install correlation audits at weight 2). The raw\evtx dir created above always
 # satisfies 'Event log export' (+20); IOC feeds/Sysmon/RAM are stubbed true below.
 function Get-IocList { return @{ Hashes = @{ 'deadbeef' = $true }; Ips = @{}; Domains = @{}; Names = @{} } }
 $Sysmon = $true
 New-Item -ItemType Directory -Path $MemDir -Force | Out-Null
-$allCovCsvs = @('flash_process_scored','flash_public_connections','autoruns_runkeys','hayabusa_timeline','amcache','prefetch_index','usn_write_bursts','mft_recent','asep_sweep','browser_files','defender_status','yara_scanned','sysmon_dns','entities_binaries','hunt_findings','svchost_audit','remote_access','security_proc_events','sysmon_remote_thread','security_kerberos','iis_requests','session_activity','session_stories','attack_chains','wer_reports','loldrivers_hits','recyclebin_index','shellbags','jumplist_parsed','wmi_activity','audit_cve','adidns_records','motw_shortcuts','pe_inspect','ps_decoded','system_new_services')
+$allCovCsvs = @('flash_process_scored','flash_public_connections','autoruns_runkeys','hayabusa_timeline','amcache','prefetch_index','usn_write_bursts','mft_recent','asep_sweep','browser_files','defender_status','yara_scanned','sysmon_dns','entities_binaries','hunt_findings','svchost_audit','remote_access','security_proc_events','sysmon_remote_thread','security_kerberos','iis_requests','session_activity','session_stories','attack_chains','wer_reports','loldrivers_hits','recyclebin_index','shellbags','jumplist_parsed','wmi_activity','audit_cve','adidns_records','motw_shortcuts','pe_inspect','ps_decoded','system_new_services','hosts_entries')
 
-# A7a: 17 sources uncovered -> 21/41 collected, 133/187 weight -> 71% (old capped sum said 100%)
+# A7a: 17 sources uncovered -> 21/42 collected, 133/189 weight -> 70% (old capped sum said 100%)
 $script:fixtureRows = @{}
 $script:presentCsvs = @('flash_process_scored','autoruns_runkeys','hayabusa_timeline','amcache','prefetch_index','usn_write_bursts','asep_sweep','defender_status','yara_scanned','entities_binaries','hunt_findings','svchost_audit','remote_access','security_proc_events','wer_reports','loldrivers_hits')
 $vA7a = Get-CompromiseVerdict
-Check "A7: 17 sources uncovered -> coverage 71% (133/187 rounded), not the old capped 100%" ($vA7a.ConfidencePercent -eq 71 -and $vA7a.CoveragePercentUnadjusted -eq 71)
-Check "A7: verdict object carries N/M sources (21/41)" ($vA7a.CoverageSourcesCollected -eq 21 -and $vA7a.CoverageSourcesTotal -eq 41)
+Check "A7: 17 sources uncovered -> coverage 70% (133/189 rounded), not the old capped 100%" ($vA7a.ConfidencePercent -eq 70 -and $vA7a.CoveragePercentUnadjusted -eq 70)
+Check "A7: verdict object carries N/M sources (21/42)" ($vA7a.CoverageSourcesCollected -eq 21 -and $vA7a.CoverageSourcesTotal -eq 42)
 
 # A7b: every source collected -> 100
 $script:presentCsvs = $allCovCsvs
 $vA7b = Get-CompromiseVerdict
-Check "A7: all 41 sources collected -> 100%" ($vA7b.ConfidencePercent -eq 100 -and $vA7b.CoverageSourcesCollected -eq 41 -and $vA7b.CoverageSourcesTotal -eq 41)
+Check "A7: all 42 sources collected -> 100%" ($vA7b.ConfidencePercent -eq 100 -and $vA7b.CoverageSourcesCollected -eq 42 -and $vA7b.CoverageSourcesTotal -eq 42)
 
 # A7c: non-admin -15 applies to the collected sum BEFORE the division. The evtx export dir
 # is set aside so tiny coverage is reachable (the stubs still give IOC 2 + Sysmon 5 + RAM 3).
@@ -244,11 +244,11 @@ try {
     $script:EndpointAdmin = $false
     $script:presentCsvs = @('flash_process_scored')
     $vA7c = Get-CompromiseVerdict
-    Check "A7: non-admin -15 applied to collected weight before division (22-15=7/187 -> 4%)" ($vA7c.ConfidencePercent -eq 4)
+    Check "A7: non-admin -15 applied to collected weight before division (22-15=7/189 -> 4%)" ($vA7c.ConfidencePercent -eq 4)
 
     # A7d: negative net weight clamps Confidence to 0 (14-15 < 0) and rank stays 0
     # (rank-0->1 floor untouched). v2.68 (B7): CoveragePercentUnadjusted is the PRE-correction
-    # fraction - Round(100*14/187) = 7 - no longer the corrected value it wrongly mirrored.
+    # fraction - Round(100*14/189) = 7 - no longer the corrected value it wrongly mirrored.
     $script:presentCsvs = @('sysmon_dns')
     $vA7d = Get-CompromiseVerdict
     Check "A7: negative net weight clamps Confidence to 0 (14-15); Unadjusted is the pre-correction 7" ($vA7d.ConfidencePercent -eq 0 -and $vA7d.CoveragePercentUnadjusted -eq 7)
@@ -273,7 +273,7 @@ $CsvDir = Join-Path $tmp 'csv'
 $script:Verdict = $vA7a
 $draftA7 = @(Get-CaseNarrative)
 $assessA7 = @($draftA7 | Where-Object { $_ -like 'ASSESSMENT*' })[0]
-Check "A7 draft line exact-string: same 71% fraction + 21/41 sources + v2.55 wording" ($assessA7 -eq 'ASSESSMENT: NO EVIDENCE OF COMPROMISE (evidence coverage 71% of expected sources - 21/41 sources, not a probability of compromise). No signs of compromise were found.')
+Check "A7 draft line exact-string: same 70% fraction + 21/42 sources + v2.55 wording" ($assessA7 -eq 'ASSESSMENT: NO EVIDENCE OF COMPROMISE (evidence coverage 70% of expected sources - 21/42 sources, not a probability of compromise). No signs of compromise were found.')
 
 # ---- A8: clean-check predicates align to the post-Task-1/2 verdict signal inputs ----
 $m8 = [regex]::Match($src, "(?s)function Get-CleanCheckSummary \{.*?\r?\n\}")
@@ -398,3 +398,6 @@ Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 if ($fail -gt 0) { Write-Host "`ntest_v264: $pass passed, $fail FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`ntest_v264: $pass passed, 0 failed" -ForegroundColor Green
 exit 0
+
+
+

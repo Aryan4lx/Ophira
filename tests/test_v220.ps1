@@ -28,7 +28,7 @@ $CsvDir = Join-Path $case1 'csv'
 New-Item -ItemType Directory -Path $CsvDir -Force | Out-Null
 $saved = @{}
 function Save-Rows { param([string]$Name, $Rows) $script:saved[$Name] = $Rows }
-function Write-CaseLog { param([string]$Message, [string]$Color = 'Gray') }
+function Write-CaseLog { param([string]$Message, [string]$Color = 'Gray') $null = $Color }
 function Get-KnownBadRegexes { return @() }
 $Computer = 'TESTHOST'
 
@@ -140,7 +140,7 @@ Check "helper: real event keeps Time+EventId and maps missing field to empty" ($
 # PART 4 - structural wiring: SIEM, fleet lateral chain, whitelist, huntHi regex
 # ============================================================================
 Check "whitelist: Get-EventDataRows in SharedFunctions" ($src -match "'Get-EventDataRows'")
-Check "verdict: huntHi regex covers new high rules" ($src -match "LSASS access\|LSASS dump\|secretsdump\|ntdsutil\|RunAsPPL\|LOLBin service binary\|Hidden run-key valuename write\|Test-signing enabled\|Integrity checks disabled\|Code integrity policy disabled\|Office app spawned\|proxy-execution\|Admin-share\|" -and $src -match "WMI event subscription\|Sysmon configuration changed\|Lookalike system binary")
+Check "verdict: huntHi regex covers new high rules" ($src -match "LSASS access\|LSASS dump\|secretsdump\|ntdsutil\|RunAsPPL\|LOLBin service binary\|Hidden run-key valuename write\|Test-signing enabled\|Integrity checks disabled\|Code integrity policy disabled\|Hosts file blocks security domains\|Office app spawned\|proxy-execution\|Admin-share\|" -and $src -match "WMI event subscription\|Sysmon configuration changed\|Lookalike system binary")
 Check "siem: hunt_finding kind exported" ($src -match "kind'\] = 'hunt_finding'")
 Check "fleet: lateral chain output + join sources present" ($src -match 'fleet_lateral_chain\.csv' -and $src -match 'security_share_access\.csv' -and $src -match 'net_interfaces\.csv')
 Check "fleet: HuntHit finding type mapped" ($src -match "'hunt_findings\.csv'\s+= 'HuntHit'")
@@ -150,3 +150,4 @@ Write-Host ""
 Write-Host "RESULT: $pass passed, $fail failed" -ForegroundColor $(if ($fail -eq 0) { 'Green' } else { 'Red' })
 foreach ($d in @($case1, $case2)) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue }
 if ($fail -gt 0) { exit 1 } else { exit 0 }
+
