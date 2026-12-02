@@ -108,7 +108,7 @@ Check 'R87-9 no srum_usage rows -> silent' ($fired9.Count -eq 0)
 
 Write-Host ""
 Write-Host "== wiring ==" -ForegroundColor Cyan
-Check 'W1 R87 placed after the R86 trace' (($script:src.IndexOf("trace 'R86'")) -lt ($script:src.IndexOf("'Bulk egress coincident with USB device activity'")))
+Check 'W1 R87 placed after the R86 trace' (($script:src.IndexOf("trace 'R86'")) -lt ($script:src.IndexOf("'Bulk egress coincident with USB device activity'", $script:src.IndexOf("trace 'R86'"))))
 Check 'W2 tactic map has T1052' ($script:src -match "'T1052'\s*=")
 Check 'W3 stage map has Exfiltration row with USB pat' ($script:src -match "(?s)Stage = 'Exfiltration';\s+Pat = '[^']*USB")
 Check 'W4 R87 excluded from verdict signal whitelist (medium stays medium)' ($null -eq ($script:src | Select-String -SimpleMatch 'USB device activity|' -AllMatches).Matches -or $script:src -notmatch 'Bulk egress coincident with USB device activity\|')

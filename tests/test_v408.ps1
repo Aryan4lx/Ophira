@@ -108,7 +108,7 @@ $f = Invoke-Hunt
 Check "R83-5 empty DNS telemetry -> no DGA/DoH findings" (@($f | Where-Object { "$($_.Rule)" -match 'DGA|NXDomain|DoH' }).Count -eq 0)
 
 # ================= integration pins =================
-Check "P-1 R82 rule block sits after the R81 trace" ($script:src.IndexOf("& `$trace 'R81'") -lt $script:src.IndexOf('DGA/NXDomain'))
+Check "P-1 R82 rule block sits after the R81 trace" ($script:src.IndexOf("& `$trace 'R81'") -lt $script:src.IndexOf('DGA/NXDomain storm from one process', $script:src.IndexOf("& `$trace 'R81'")))
 Invoke-Expression (Get-Fn 'Get-AttackTacticMap')
 $tm2 = Get-AttackTacticMap
 Check "P-2 tactic map covers T1568.002" ("$($tm2['T1568.002'])".Length -gt 0)

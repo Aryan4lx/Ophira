@@ -257,7 +257,9 @@ if ($lines4.Count -ge 6100) {
     #    region; markers procTop 8536, rcCol 9421; casts at 7159 (below) and 10903 (above)
     # v7.0 (fleet drift chart): report block +56; markers procTop 8592, rcCol 9477;
     #    casts at 7215 (below - collector PID, try/catch) and 10959 (above - SRUM byte casts)
-    $region4 = ($lines4[7219..10946] -join "`n")
+    # v7.0 (FP-notes appendix): Get-RuleFpNotes + report section +27; markers procTop 8621,
+    #    rcCol 9523; casts at 7244 (below - collector PID, try/catch) and 11005 (above - SRUM)
+    $region4 = ($lines4[7248..10992] -join "`n")
     Check "B5: no bare [int]quoted casts left in the report region" (-not $region4.Contains('[int]"$('))
     Check "B5: no bare [double]quoted casts left in the report region" (-not $region4.Contains('[double]"$('))
     Check "B5: no bare [long]quoted casts left in the report region" (-not $region4.Contains('[long]"$('))

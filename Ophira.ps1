@@ -7163,6 +7163,33 @@ function Get-AttackStageMap {
     )
 }
 
+function Get-RuleFpNotes {
+    # v7.0: known benign shapes per hunt rule, rendered as a report appendix for the rules
+    # that FIRED on this case - cuts FP triage time without softening the finding itself.
+    # Keys must be exact emitted rule names (test_v421 U1b guards the drift); a rule without
+    # a note here gets no row (honest - no padding with generic advice).
+    @{
+        'Recon tool burst' = 'Admins legitimately run AD/system inventory tooling (AD Explorer, Sysinternals, SCCM health checks) - check whether the account is an expected admin or agent identity.'
+        'Discovery command storm' = 'Software inventory agents (SCCM, Intune, monitoring) and scheduled admin sessions issue the same commands in bulk.'
+        'Password spray - many accounts from one source' = 'SSO/credential-fill middleware (kiosk auth, dashboards, misconfigured service principals) can hit many accounts from one IP.'
+        'DGA/NXDomain storm from one process' = 'Broken DNS (stale CNAMEs, dead updater endpoints) and captive-portal retries produce NXDomain bursts; browsers are already excluded.'
+        'Browser NXDomain storm (random-shaped lookups)' = 'Web filters, captive portals and typo-heavy browsing trip this; it is info severity on purpose.'
+        'Non-browser process resolving DoH endpoint' = 'Privacy tools, AV/VPN agents and update services increasingly ship their own DoH - identify the binary before treating it as tunneling.'
+        'Bulk egress coincident with USB device activity' = 'Sanctioned bulk copies (IT imaging, backup-to-USB jobs) ride the same shape; confirm the device and who ran the copy.'
+        'Upload-dominant egress (SRUM)' = 'Cloud sync and backup (OneDrive, Dropbox) and log shipping are legitimately upload-heavy.'
+        'Service install preceded by network logon (same account)' = 'Remote-management tooling (SCCM/Intune/RMM) installs client services right after its own network logon.'
+        'Per-account SPN sweep (wide ticket fan-out)' = 'Monitoring and backup service accounts legitimately authenticate against many SPNs on a schedule - verify the identity and cadence.'
+        'Off-hours execution burst' = 'Nightly maintenance, patch windows and backup jobs run off-hours by design - compare against the change calendar.'
+        'Typed command (hands-on-keyboard context)' = 'TypedPaths also records Explorer address-bar navigation; non-executable entries are context only.'
+        'Known-bad name pattern' = 'AV quarantine decoys and malware-test samples legitimately carry malware-like names - verify the path and hash, not the name.'
+        'Lookalike system binary (Levenshtein near-name)' = 'Legit tools near-name system binaries (nssm, third-party service hosts) - path plus signature decides, not the name.'
+        'Suspicious-TLD DNS query' = 'Dev/test environments and researchers hit odd TLDs; split-horizon .local/.test zones are common in enterprises.'
+        'Decoded PowerShell payload downloads and executes' = 'Vendor bootstrappers and installer one-liners use the same encoded-download shape - decode the payload and read it.'
+        'Internet-origin shortcut launching an interpreter' = 'Developer launcher shortcuts (VS Code terminals, conda hooks) are often downloaded and legitimately launch interpreters.'
+        'RDP logon from public internet IP' = 'If RDP is brokered through a VPN/cloud gateway with public egress IPs, check the broker allowlist first.'
+    }
+}
+
 function Get-TimelineBuckets {
     # v7.0: chronological attack-window buckets for the Activity picture. Adaptive bucket
     # size (1h/6h/1d/7d, smallest that stays under MaxBuckets) so short bursts and
@@ -8791,6 +8818,23 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
         }
     }
     $null = $sb.AppendLine("</table><div class='meta'>The tool's hunt rules mapped to kill-chain stages (one rule can inform several stages). Fired counts are findings from THIS case - the table shows both where activity concentrated and which technique families the tool checked and found clean (for families whose telemetry is missing, see the Coverage section - an empty stage is 'no findings', not always 'verified clean'). Source: csv\hunt_findings.csv</div>")
+
+    # ---------- FP notes appendix (v7.0 - known benign shapes for rules that fired) ----------
+    try {
+        if ((Get-Command Get-RuleFpNotes -ErrorAction SilentlyContinue) -and $huntRows.Count -gt 0) {
+            $fpMap = Get-RuleFpNotes
+            $firedNames = @(Import-CaseCsv 'hunt_findings')
+            $firedNames = @($firedNames | ForEach-Object { "$($_.Rule)" } | Sort-Object -Unique)
+            $fpRows = @($firedNames | Where-Object { $fpMap.ContainsKey($_) })
+            if ($fpRows.Count -gt 0) {
+                $null = $sb.AppendLine("<h3>False-positive notes (rules that fired)</h3><table><tr><th>Rule</th><th>Common benign shapes - check these first</th></tr>")
+                foreach ($fp in $fpRows) {
+                    $null = $sb.AppendLine("<tr><td><b>$(ConvertTo-HtmlEsc $fp)</b></td><td>$(ConvertTo-HtmlEsc $fpMap[$fp])</td></tr>")
+                }
+                $null = $sb.AppendLine("</table><div class='meta'>Notes cover the rules most often tripped by legitimate admin activity; rules without a known benign shape get no row. A note is context, not an excuse - the finding stands until the cited evidence checks out. Full detection list: csv\hunt_findings.csv</div>")
+            }
+        }
+    } catch { }
 
     # ---------- recon sessions (v2.85 - the SANS-2017 recon-scan view) ----------
     if ($reconSessions.Count -gt 0) {
