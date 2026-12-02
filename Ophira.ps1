@@ -6968,7 +6968,7 @@ function Get-AttackTacticMap {
         'T1041' = 'Exfil'; 'T1047' = 'Exec'; 'T1053.003' = 'Persis'; 'T1053.005' = 'Persis'
         'T1055' = 'DefEvade'; 'T1055.012' = 'DefEvade'; 'T1059' = 'Exec'; 'T1059.001' = 'Exec'; 'T1070.006' = 'DefEvade'
         'T1071' = 'C2'; 'T1071.004' = 'C2'; 'T1078' = 'DefEvade'; 'T1082' = 'Disc'; 'T1087' = 'Disc'; 'T1568.002' = 'C2'
-        'T1091' = 'LatMov'; 'T1095' = 'C2'; 'T1098' = 'Persis'; 'T1098.004' = 'Persis'; 'T1105' = 'C2'; 'T1110.003' = 'CredAccess'
+        'T1091' = 'LatMov'; 'T1095' = 'C2'; 'T1098' = 'Persis'; 'T1098.004' = 'Persis'; 'T1105' = 'C2'; 'T1110.003' = 'CredAccess'; 'T1569.002' = 'Exec'
         'T1136' = 'Persis'
         'T1112' = 'DefEvade'; 'T1124' = 'Disc'; 'T1190' = 'InitAccess'; 'T1197' = 'DefEvade'
         'T1203' = 'Exec'; 'T1204' = 'Exec'; 'T1204.002' = 'Exec'; 'T1218' = 'DefEvade'; 'T1219' = 'C2'
@@ -6993,7 +6993,7 @@ function Get-AttackStageMap {
         [pscustomobject]@{ Stage = 'Defense evasion';      Pat = 'Defender|Renamed LOLBin|Misplaced|side-load|Test-signing|Integrity checks|Timestomping|File creation time|Timestamp anomaly|Hidden|Sysmon configuration|Process image tampering|Direct volume access|ShimCache|packing indicators|ADS on executable|Cross-process injection|Known-bad name pattern|Lookalike|Svchost masquerade' }
         [pscustomobject]@{ Stage = 'Credential access';    Pat = 'LSASS|AS-REP|Kerberoasting|Password spray|DCSync|ntds\.dit|NTLM clear-text|Kerberos ticket' }
         [pscustomobject]@{ Stage = 'Discovery';            Pat = 'Discovery command storm|Account lifecycle|Recon tool burst' }
-        [pscustomobject]@{ Stage = 'Lateral movement';     Pat = 'Admin-share|SPN sweep|PsExec|atexec|wmiexec|Remote privileged logon|WinRM|Kerberos ticket issued' }
+        [pscustomobject]@{ Stage = 'Lateral movement';     Pat = 'Admin-share|SPN sweep|PsExec|atexec|wmiexec|Remote privileged logon|Service installed minutes after a remote|WinRM|Kerberos ticket issued' }
         [pscustomobject]@{ Stage = 'Command and control';  Pat = 'C2-style|DNS tunneling|DGA|NXDomain|Known-bad pattern in DNS|Suspicious-TLD|DoH|Remote-access|Named pipe|Web traffic anomaly|Upload-dominant' }
     )
 }
@@ -14351,6 +14351,44 @@ function New-HuntFindings {
     }
     & $trace 'R83' 'DoH endpoint resolution' "sysmon_dns -> $($r83By.Keys.Count) process(es) resolved known DoH providers"
 
+    # v7.0 R84: remote service deployment (7045 + 4624-T3 join) - a service installed minutes
+    # after a remote network logon is the psexec/svcctl deployment pattern (operator logs in
+    # Type 3, then registers the service). The preceding-logon window keeps this tight:
+    # installs with no T3 logon in the prior 10 minutes stay silent, loopback/unspecified
+    # source IPs are not remote, and logons AFTER the install prove nothing. On a busy jump
+    # box any admin installing while a T3 session is open will fire - that is exactly the
+    # activity a responder wants to see attributed, severity stays medium on purpose.
+    $r84T3 = New-Object System.Collections.Generic.List[object]
+    foreach ($r84a in @(Import-CaseCsv 'security_auth_events')) {
+        if ("$($r84a.EventId)" -ne '4624' -or "$($r84a.LogonType)" -ne '3') { continue }
+        $r84ip = "$($r84a.SourceIp)".Trim()
+        if (-not $r84ip -or $r84ip -eq '-' -or $r84ip -match '^(127\.|::1|0\.0\.0\.0)') { continue }
+        $r84t = Get-InvariantDate $r84a.Time
+        if ($r84t -eq [datetime]::MinValue) { continue }
+        $r84T3.Add([pscustomobject]@{ T = $r84t; Ip = $r84ip; Acct = "$($r84a.Account)"; Dom = "$($r84a.AccountDomain)" })
+    }
+    if ($r84T3.Count -gt 0) { $r84T3 = @($r84T3.ToArray() | Sort-Object T) }
+    $r84N = 0
+    foreach ($r84s in @(Import-CaseCsv 'system_new_services')) {
+        $r84st = Get-InvariantDate $r84s.Time
+        if ($r84st -eq [datetime]::MinValue) { continue }
+        # nearest PRECEDING T3 logon within 10 minutes (sorted list, walk backwards)
+        $r84hit = $null
+        for ($r84j = $r84T3.Count - 1; $r84j -ge 0; $r84j--) {
+            $r84d = ($r84st - $r84T3[$r84j].T).TotalMinutes
+            if ($r84d -lt 0) { continue }        # logon after install - not the operator
+            if ($r84d -gt 10) { break }          # sorted: older logons only get farther
+            $r84hit = $r84T3[$r84j]
+            break
+        }
+        if (-not $r84hit) { continue }
+        $r84svc = "$($r84s.Service)".Trim()
+        if (-not $r84svc) { $r84svc = '(unnamed service)' }
+        $r84N++
+        & $find 'Service installed minutes after a remote network logon' 'medium' $r84svc "installed $($r84st.ToString('yyyy-MM-dd HH:mm')), $($r84hit.Acct)$(if ($r84hit.Dom) { "@$($r84hit.Dom)" }) logged on remotely from $($r84hit.Ip) $(if ($r84d -ge 0) { "$([Math]::Round($r84d, 1)) min" }) earlier - psexec-style deployment pattern" 'T1569.002' -etime "$($r84st.ToString('yyyy-MM-dd HH:mm'))" -jacct "$($r84hit.Acct)" -jip "$($r84hit.Ip)"
+    }
+    & $trace 'R84' 'remote service deployment' "7045 + 4624-T3 -> $r84N service install(s) preceded by a remote logon"
+
     # v6.9 R72: vulnerable-driver blocklist tamper - the zero-write turns off Defender's
     # BYOVD protection (Sigma b8421346, high, unlikely FP). Registry evidence needs Sysmon
     # EID 13; the command surface (reg add ... /d 0) covers hosts without Sysmon. Re-enable
@@ -15143,6 +15181,7 @@ function Get-CompromiseVerdict {
     Add-Cov 'Internet-origin shortcut audit (MOTW .url/.lnk)' (Test-CaseCsv 'motw_shortcuts') 2
     Add-Cov 'PE header audit (compile time/sections/entropy/signing)' (Test-CaseCsv 'pe_inspect') 2
     Add-Cov 'Encoded PowerShell payload decode' (Test-CaseCsv 'ps_decoded') 2
+    Add-Cov 'Service-install / remote-logon correlation' (Test-CaseCsv 'system_new_services') 2
     Add-Cov 'Entity correlation' (Test-CaseCsv 'entities_binaries') 3
     Add-Cov 'Hunt rules' (Test-CaseCsv 'hunt_findings') 3
     Add-Cov 'Audit-CVE telemetry (CveEventWrite)' (Test-CaseCsv 'audit_cve') 1

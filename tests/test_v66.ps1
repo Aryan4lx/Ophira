@@ -17,6 +17,7 @@ function Save-Rows { param($Name, $Rows) foreach ($r in @($Rows)) { $script:save
 function Write-CaseLog { param($m) $script:logLines.Add("$m") }   # extra color arg lands in $args
 function Test-IsUserWritablePath { param($p) return ($p -match '(?i)^c:\\users\\') }
 function Get-KnownBadRegexes { return @() }
+Invoke-Expression ([regex]::Match($src, "(?s)function Get-InvariantDate \{.*?\r?\n\}").Value)   # R84 timestamp joins need it
 $script:Verbosity = 2
 
 Invoke-Expression $m.Value
