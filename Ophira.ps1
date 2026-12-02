@@ -3783,14 +3783,17 @@ $script:Modules = @(
                 Write-CaseLog '    svchost audit: all live -k groups registered, ServiceDlls in place' 'Gray'
             }
         } }
-    [pscustomobject]@{ Id = '2.1'; Cat = 'PERSISTENCE'; Name = 'Autoruns (Run keys + startup folders)'; Default = $true; Quick = $true;
+    [pscustomobject]@{ Id = '2.1'; Cat = 'PERSISTENCE'; Name = 'Autoruns (Run keys + startup folders + Active Setup)'; Default = $true; Quick = $true;
         Run = {
             $rows = @()
             $runPaths = @(
                 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run',
                 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce',
+                'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce\Setup',
+                'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run',
                 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run',
                 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce',
+                'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run',
                 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
             )
             foreach ($rp in $runPaths) {
@@ -3804,7 +3807,7 @@ $script:Modules = @(
             try {
                 $sids = Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-' }
                 foreach ($sid in $sids) {
-                    foreach ($sub in @('Run', 'RunOnce')) {
+                    foreach ($sub in @('Run', 'RunOnce', 'Policies\Explorer\Run')) {
                         $k = "Registry::HKEY_USERS\$($sid.PSChildName)\Software\Microsoft\Windows\CurrentVersion\$sub"
                         if (Test-Path $k) {
                             $prop = Get-ItemProperty -Path $k -ErrorAction SilentlyContinue
@@ -3815,6 +3818,20 @@ $script:Modules = @(
                     }
                 }
             } catch { }
+            # v7.0: Active Setup StubPath - runs once per user at next logon, invisible in
+            # msconfig's startup tab; the classic missed autostart (Elastic
+            # run_key_and_startup_broad). Name comes from the key's default value (title).
+            foreach ($asRoot in @('HKLM:\SOFTWARE\Microsoft\Active Setup\Installed Components', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Active Setup\Installed Components')) {
+                foreach ($comp in (Get-ChildItem $asRoot -ErrorAction SilentlyContinue)) {
+                    $stub = ''
+                    try { $stub = "$($comp.GetValue('StubPath'))" } catch { }
+                    if (-not $stub) { continue }
+                    $title = ''
+                    try { $title = "$($comp.GetValue(''))" } catch { }
+                    if (-not $title) { $title = $comp.PSChildName }
+                    $rows += [pscustomobject]@{ Location = $comp.Name; Hive = 'HKLM'; User = ''; Name = $title; Value = $stub }
+                }
+            }
             Save-Rows -Name 'autoruns_runkeys' -Rows $rows
             $startups = @()
             $dirs = @()
@@ -6990,7 +7007,7 @@ function Get-AttackStageMap {
         [pscustomobject]@{ Stage = 'Execution';            Pat = 'Decoded PowerShell|LOLBin service|MUICache|USB|Typed|Off-hours|Mass binary|WMI-spawned shell|BITS|System process with wrong parent|Downloaded then executed' }
         [pscustomobject]@{ Stage = 'Persistence';          Pat = 'Run[ -]key|ADIDNS|Startup|Scheduled task|TaskCache|Service binary|Service install preceded|RDP ServiceDll|SSH authorized_keys|WMI (event subscription|temporary)' }
         [pscustomobject]@{ Stage = 'Privilege escalation'; Pat = 'UAC bypass|Vulnerable driver' }
-        [pscustomobject]@{ Stage = 'Defense evasion';      Pat = 'Defender|Renamed LOLBin|Misplaced|side-load|Test-signing|Integrity checks|Timestomping|File creation time|Timestamp anomaly|Hidden|Sysmon configuration|Process image tampering|Direct volume access|ShimCache|packing indicators|ADS on executable|Cross-process injection|Known-bad name pattern|Lookalike|Svchost masquerade' }
+        [pscustomobject]@{ Stage = 'Defense evasion';      Pat = 'Defender|Renamed LOLBin|Misplaced|side-load|Test-signing|Integrity checks|Code integrity policy|Timestomping|File creation time|Timestamp anomaly|Hidden|Sysmon configuration|Process image tampering|Direct volume access|ShimCache|packing indicators|ADS on executable|Cross-process injection|Known-bad name pattern|Lookalike|Svchost masquerade' }
         [pscustomobject]@{ Stage = 'Credential access';    Pat = 'LSASS|AS-REP|Kerberoasting|Password spray|DCSync|ntds\.dit|NTLM clear-text|Kerberos ticket' }
         [pscustomobject]@{ Stage = 'Discovery';            Pat = 'Discovery command storm|Account lifecycle|Recon tool burst' }
         [pscustomobject]@{ Stage = 'Lateral movement';     Pat = 'Admin-share|SPN sweep|PsExec|atexec|wmiexec|Remote privileged logon|Service installed minutes after a remote|WinRM|Kerberos ticket issued' }
@@ -10045,7 +10062,7 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
         'logon_sessions'                  = 'Active logon sessions (who is on the box right now)'
         'drivers'                          = 'Kernel drivers + paths'
         'drivers_flagged'                  = 'Drivers with user-writable binary paths'
-        'autoruns_runkeys'                = 'Run/RunOnce/Winlogon autostart commands (all hives)'
+        'autoruns_runkeys'                = 'Run/RunOnce/Winlogon/Active Setup autostart commands (all hives + policy keys)'
         'autoruns_startup_folders'        = 'Startup folder items with signature status'
         'services'                        = 'All services + binary paths'
         'services_flagged'                = 'Services with user-writable or missing binaries'
@@ -10252,7 +10269,7 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
         'defender_config_events'          = 'no Defender config-change events (5001/5007) in the window - protection settings were not touched (empty is good)'
         'ads_findings'                    = 'no non-Zone.Identifier alternate data streams on the checked on-disk executables (empty is good)'
         'arp_table'                       = 'no ARP neighbors - the host is isolated/offline or the cache was just flushed (a just-booted host looks the same)'
-        'autoruns_runkeys'                = 'no Run/RunOnce values in any hive - common on lean servers (empty is good); verify the sweep covered HKLM and every loaded user hive'
+        'autoruns_runkeys'                = 'no Run/RunOnce values in any hive - common on lean servers (empty is good); verify the sweep covered HKLM, every loaded user hive and Active Setup StubPaths'
         'autoruns_startup_folders'        = 'no Startup-folder entries for any user (empty is good - most clean workstations look like this)'
         'bam_lastexec'                    = 'no BAM/DAM last-execution entries - the key is absent where SysMain never tracked user sessions, or no interactive session ran programs'
         'profile_list'                    = 'no interactive-user profiles found (ProfileList empty) - services-only host or access denied to the hive'
@@ -14389,6 +14406,27 @@ function New-HuntFindings {
     }
     & $trace 'R84' 'remote service deployment' "7045 + 4624-T3 -> $r84N service install(s) preceded by a remote logon"
 
+    # v7.0 R85: code-signing policy disable via registry - Control\CI\Options\Enabled = 0
+    # turns off code-integrity enforcement for the machine's CI policy (Elastic
+    # code_signing_policy_modification_registry). Same tamper family as the bcdedit
+    # command-surface rule and the driver-blocklist zero-write rule - this is the
+    # registry leg; the three cover hosts with and without Sysmon. Nothing benign
+    # writes this key, and re-enables (non-zero) stay silent like the zero-write's 0x1 case.
+    $r85N = 0
+    foreach ($r85r in @(Import-CaseCsv 'sysmon_registry')) {
+        $r85t = "$($r85r.TargetObject)"
+        if ($r85t -notmatch '(?i)\\Control\\CI\\Options\\Enabled$') { continue }
+        if (("$($r85r.EventType)" -notmatch '(?i)set|update')) { continue }
+        if (("$($r85r.Details)" -match '(?i)(0x)?([0-9a-f]+)\)?\s*$')) {   # house trailing-hex parse (same shape as R72)
+            try { $r85val = [Convert]::ToInt64($Matches[2], 16) } catch { $r85val = -1 }
+            if ($r85val -eq 0) {
+                $r85N++
+                & $find 'Code integrity policy disabled (registry)' 'high' (Split-Path "$($r85r.Image)" -Leaf).ToLower() "$r85t = $("$($r85r.Details)".Trim()) (code-integrity enforcement off)" 'T1553.002'
+            }
+        }
+    }
+    & $trace 'R85' 'CI policy toggle (registry)' "sysmon_registry CI Options EID13 -> $r85N disable write(s)"
+
     # v6.9 R72: vulnerable-driver blocklist tamper - the zero-write turns off Defender's
     # BYOVD protection (Sigma b8421346, high, unlikely FP). Registry evidence needs Sysmon
     # EID 13; the command surface (reg add ... /d 0) covers hosts without Sysmon. Re-enable
@@ -14950,7 +14988,7 @@ function Get-CompromiseVerdict {
         elseif ("$($a7.action)" -match '(?i)^override$' -and "$($a7.rank)" -match '^[0-4]$') { $annOverride = $a7 }
     }
     if ($annFp.Count -gt 0) { $hunt = @($hunt | Where-Object { -not $annFp.ContainsKey((Get-FindingKey $_)) }) }
-    $huntHi = @($hunt | Where-Object { "$($_.Severity)" -eq 'high' -and "$($_.Rule)" -match 'Renamed LOLBin|side-load|Downloaded then executed|LSASS access|LSASS dump|secretsdump|ntdsutil|RunAsPPL|LOLBin service binary|Hidden run-key valuename write|Test-signing enabled|Integrity checks disabled|Office app spawned|proxy-execution|Admin-share|Defender (real-time|exclusion)|DCSync|Password spray|Web server spawned|Remote-access tunnel|ServiceDll tamper|authorized_keys|Svchost masquerade|Cross-process injection|C2-style named pipe|image tampering|Direct volume access|WMI event subscription|Sysmon configuration changed|Lookalike system binary|Misplaced system binary|Known-bad name pattern|vulnerable driver blocklist|ADIDNS wildcard|Internet-origin shortcut launching an interpreter' })   # v7.0: +ADIDNS wildcard (R77 resolution hijack); v6.8: +vulnerable driver blocklist (R72 BYOVD tamper); v6.5: +LOLBin service binary (R68); v6.4: +LSASS dump/secretsdump/ntdsutil/RunAsPPL (R64-R66 credential-dump family)
+    $huntHi = @($hunt | Where-Object { "$($_.Severity)" -eq 'high' -and "$($_.Rule)" -match 'Renamed LOLBin|side-load|Downloaded then executed|LSASS access|LSASS dump|secretsdump|ntdsutil|RunAsPPL|LOLBin service binary|Hidden run-key valuename write|Test-signing enabled|Integrity checks disabled|Code integrity policy disabled|Office app spawned|proxy-execution|Admin-share|Defender (real-time|exclusion)|DCSync|Password spray|Web server spawned|Remote-access tunnel|ServiceDll tamper|authorized_keys|Svchost masquerade|Cross-process injection|C2-style named pipe|image tampering|Direct volume access|WMI event subscription|Sysmon configuration changed|Lookalike system binary|Misplaced system binary|Known-bad name pattern|vulnerable driver blocklist|ADIDNS wildcard|Internet-origin shortcut launching an interpreter' })   # v7.0: +ADIDNS wildcard (R77 resolution hijack); v6.8: +vulnerable driver blocklist (R72 BYOVD tamper); v6.5: +LOLBin service binary (R68); v6.4: +LSASS dump/secretsdump/ntdsutil/RunAsPPL (R64-R66 credential-dump family)
     # v2.64: EcsConfigs-only 5007 exclusion - Features\EcsConfigs is Defender's tamper-protected,
     # platform-managed cloud-config key (rewritten on every engine sync), NOT a user-set exclusion.
     # A 'Defender exclusion configuration changed' finding that only touches EcsConfigs paths is
