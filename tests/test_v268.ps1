@@ -32,7 +32,7 @@ function Check([string]$label, [bool]$ok) {
 
 # ===================== B7: CoveragePercentUnadjusted is really unadjusted =====================
 # behavioral - Get-CompromiseVerdict driven with the test_v264 fixture harness
-foreach ($n in 'Get-CompromiseVerdict', 'Get-LvlRank') {
+foreach ($n in 'Get-FindingKey', 'Get-CaseAnnotations', 'Get-CompromiseVerdict', 'Get-LvlRank') {
     $m = [regex]::Match($src, "(?s)function $n \{.*?\r?\n\}")
     if (-not $m.Success) { throw "$n extract failed" }
     Invoke-Expression $m.Value

@@ -21,7 +21,7 @@ $stamp = Get-Date -Format 'HHmmss'
 
 # ---- extract the real functions (house regex: lazy match to column-0 closing brace) ----
 $defs = ''
-foreach ($n in @('Get-LevenshteinDistance', 'Test-IsUserWritablePath', 'New-HuntFindings', 'Get-CompromiseVerdict', 'Get-LvlRank', 'Get-InvariantDate', 'Get-SafeRuleKey', 'Get-SafeRuleKeyMap', 'Resolve-SafeRuleKey')) {
+foreach ($n in @('Get-LevenshteinDistance', 'Test-IsUserWritablePath', 'New-HuntFindings', 'Get-FindingKey', 'Get-CaseAnnotations', 'Get-CompromiseVerdict', 'Get-LvlRank', 'Get-InvariantDate', 'Get-SafeRuleKey', 'Get-SafeRuleKeyMap', 'Resolve-SafeRuleKey')) {
     $m = [regex]::Match($src, "(?s)function $n \{.*?\r?\n\}")
     if (-not $m.Success) { throw "extract failed: $n" }
     $defs += $m.Value + "`r`n"

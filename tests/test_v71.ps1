@@ -20,7 +20,7 @@ foreach ($n in 'New-AttackChains', 'Get-EntityKeyMap') {
     try { . ([ScriptBlock]::Create((Get-Fn $n))) } catch { $hasChains = $false }
 }
 $hasVerdict = $true
-foreach ($n in 'Get-CompromiseVerdict', 'Get-LvlRank') {
+foreach ($n in 'Get-FindingKey', 'Get-CaseAnnotations', 'Get-CompromiseVerdict', 'Get-LvlRank') {
     try { . ([ScriptBlock]::Create((Get-Fn $n))) } catch { $hasVerdict = $false }
 }
 

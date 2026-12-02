@@ -8079,6 +8079,19 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
         }
     } catch { }
 
+    # ---------- analyst annotations (v7.0) ----------
+    try {
+        $annR = @(Get-CaseAnnotations)
+        if ($annR.Count -gt 0) {
+            $null = $sb.AppendLine("<a name='annotations'></a><h3>Analyst annotations</h3><table><tr><th>Key</th><th>Action</th><th>Note</th><th>Analyst</th><th>Time</th></tr>")
+            foreach ($a8 in $annR) {
+                $cls = if ("$($a8.action)" -match '(?i)override') { 'crit' } else { 'med' }
+                $null = $sb.AppendLine("<tr class='$cls'><td>$(ConvertTo-HtmlEsc "$($a8.key)")</td><td>$(ConvertTo-HtmlEsc "$($a8.action)")</td><td>$(ConvertTo-HtmlEsc "$($a8.note)")</td><td>$(ConvertTo-HtmlEsc "$($a8.analyst)")</td><td>$(ConvertTo-HtmlEsc "$($a8.time)")</td></tr>")
+            }
+            $null = $sb.AppendLine("</table><div class='meta'>Written by the analyst in <b>annotations.json</b> (case root). 'false-positive' removes a matching finding (rule|entity key) from the verdict input; 'override' with rank 0-4 sets the verdict level. Evidence rows elsewhere in this report are unchanged.</div>")
+        }
+    } catch { }
+
     # ---------- evidence coverage ----------
     $null = $sb.AppendLine("<a name='coverage'></a><h2>Evidence coverage & data quality</h2>")
     if ($script:Verdict -and @($script:Verdict.Coverage).Count -gt 0) {
@@ -14594,6 +14607,30 @@ function Invoke-DeltaCompare {
     if ($tmp) { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
+function Get-FindingKey {
+    # v7.0: stable finding identity for analyst annotations - 'rule|entity', trimmed lower
+    param([object]$Row)
+    return ("$($Row.Rule)|$($Row.Entity)").Trim().ToLower()
+}
+
+function Get-CaseAnnotations {
+    # v7.0: analyst annotations.json in the case root. Ophira stays read-only - the analyst
+    # writes it, Ophira only reads. Rows: {key, action: false-positive|override, note,
+    # analyst, time} + override carries rank 0-4. Missing file or corrupt json -> @()
+    # (never crash a verdict).
+    $p = Join-Path $CaseDir 'annotations.json'
+    if (-not (Test-Path -LiteralPath $p)) { return @() }
+    try {
+        # PS 5.1: @(pipe | ConvertFrom-Json) nests a top-level JSON array as one element -
+        # assign first, wrap after
+        $j = ConvertFrom-Json (Get-Content -LiteralPath $p -Raw -Encoding UTF8)
+        return @($j)
+    } catch {
+        Write-CaseLog '    annotations.json unreadable - annotations ignored' 'Yellow'
+        return @()
+    }
+}
+
 function Get-CompromiseVerdict {
     # Correlates all case findings into one verdict + coverage-weighted confidence.
     # Levels (rank): 4=COMPROMISED 3=LIKELY COMPROMISED 2=SUSPICIOUS 1=NO EVIDENCE OF COMPROMISE 0=INCONCLUSIVE
@@ -14695,6 +14732,19 @@ function Get-CompromiseVerdict {
     $postureBad = @($posture | Where-Object { "$($_.Status)" -eq 'BAD' })
     $credSweep = Import-CaseCsv 'credential_sweep'
     $hunt = Import-CaseCsv 'hunt_findings'
+    # v7.0: analyst FP annotations remove findings from the VERDICT input only - the report
+    # keeps every row (same honesty rule as the EcsConfigs filter below). Key = rule|entity.
+    # Get-Command guard: extraction harnesses predate the annotation helpers (house pattern,
+    # same as the Sigma dedupe guards above) - no annotations -> no effect.
+    $annotations = @()
+    if (Get-Command Get-CaseAnnotations -ErrorAction SilentlyContinue) { $annotations = @(Get-CaseAnnotations) }
+    $annFp = @{}
+    $annOverride = $null
+    foreach ($a7 in $annotations) {
+        if ("$($a7.action)" -match '(?i)^false[-_ ]?positive$|^fp$') { $annFp["$($a7.key)"] = $a7 }
+        elseif ("$($a7.action)" -match '(?i)^override$' -and "$($a7.rank)" -match '^[0-4]$') { $annOverride = $a7 }
+    }
+    if ($annFp.Count -gt 0) { $hunt = @($hunt | Where-Object { -not $annFp.ContainsKey((Get-FindingKey $_)) }) }
     $huntHi = @($hunt | Where-Object { "$($_.Severity)" -eq 'high' -and "$($_.Rule)" -match 'Renamed LOLBin|side-load|Downloaded then executed|LSASS access|LSASS dump|secretsdump|ntdsutil|RunAsPPL|LOLBin service binary|Hidden run-key valuename write|Test-signing enabled|Integrity checks disabled|Office app spawned|proxy-execution|Admin-share|Defender (real-time|exclusion)|DCSync|Password spray|Web server spawned|Remote-access tunnel|ServiceDll tamper|authorized_keys|Svchost masquerade|Cross-process injection|C2-style named pipe|image tampering|Direct volume access|WMI event subscription|Sysmon configuration changed|Lookalike system binary|Misplaced system binary|Known-bad name pattern|vulnerable driver blocklist|ADIDNS wildcard|Internet-origin shortcut launching an interpreter' })   # v7.0: +ADIDNS wildcard (R77 resolution hijack); v6.8: +vulnerable driver blocklist (R72 BYOVD tamper); v6.5: +LOLBin service binary (R68); v6.4: +LSASS dump/secretsdump/ntdsutil/RunAsPPL (R64-R66 credential-dump family)
     # v2.64: EcsConfigs-only 5007 exclusion - Features\EcsConfigs is Defender's tamper-protected,
     # platform-managed cloud-config key (rewritten on every engine sync), NOT a user-set exclusion.
@@ -15031,6 +15081,10 @@ function Get-CompromiseVerdict {
         }
     }
     if ($rank -eq 0) { $caveats.Add('Too little evidence was collected to draw a conclusion') }
+    # v7.0: analyst verdict override (annotations.json, action=override) - rank is set, the
+    # computed signals and coverage stay untouched so the evidence remains visible
+    $overNote = if ($annOverride) { "$($annOverride.note)" } else { '' }
+    if ($annOverride) { $rank = [int]$annOverride.rank; $caveats.Add("ANALYST OVERRIDE: verdict set to $($levelNames[$rank]) by annotations.json ($($annOverride.note))") }
 
     $ownerLines = @{
         4 = 'Strong signs of MALICIOUS ACTIVITY were found on this computer.'
@@ -15056,6 +15110,7 @@ function Get-CompromiseVerdict {
         OwnerLine = $ownerLines[$rank]
         Signals = $signals.ToArray()
         Caveats = $caveats.ToArray()
+        AnalystOverride = $overNote
         Coverage = $cov.ToArray()
         CoveragePercentUnadjusted = $covUnadj
         CoverageSourcesCollected = $covN
@@ -15189,6 +15244,7 @@ function Get-CaseNarrative {
     if (-not $script:Verdict) { $L.Add("The verdict engine did not run - this draft has no assessment. Review the evidence sections."); return $L.ToArray() }
     $v = $script:Verdict
     $L.Add("ASSESSMENT: $($v.Level) (evidence coverage $($v.ConfidencePercent)% of expected sources - $($v.CoverageSourcesCollected)/$($v.CoverageSourcesTotal) sources, not a probability of compromise). $($v.OwnerLine)")
+    if ("$($v.AnalystOverride)") { $L.Add("ANALYST OVERRIDE: $($v.AnalystOverride) - the verdict above reflects annotations.json; the evidence signals below are unchanged") }
     $L.Add("")
     $strong = @($v.Signals | Where-Object { $_.Weight -ge 3 })
     $notable = @($v.Signals | Where-Object { $_.Weight -eq 2 })

@@ -16,7 +16,7 @@ function Check([string]$label, [bool]$ok) {
 $m = [regex]::Match($src, '(?s)function Get-InvariantDate \{.*?\r?\n\}')
 if (-not $m.Success) { throw 'Get-InvariantDate extract failed' }
 Invoke-Expression $m.Value
-foreach ($n in 'Get-CompromiseVerdict', 'Get-LvlRank') {
+foreach ($n in 'Get-FindingKey', 'Get-CaseAnnotations', 'Get-CompromiseVerdict', 'Get-LvlRank') {
     $m = [regex]::Match($src, "(?s)function $n \{.*?\r?\n\}")
     if (-not $m.Success) { throw "$n extract failed" }
     Invoke-Expression $m.Value
