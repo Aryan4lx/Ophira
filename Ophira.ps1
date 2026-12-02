@@ -15743,6 +15743,25 @@ function Get-CaseNarrative {
         $L.Add("WHAT THE EVIDENCE SHOWS: no compromising signals in the collected evidence.")
     }
     $L.Add("")
+    # v7.0: kill-chain line - which attack stages the detections touch, which were checked-but-empty.
+    # Mirrors the report's posture matrix: rule names matched against Get-AttackStageMap patterns.
+    try {
+        $hf3 = @(Import-CaseCsv 'hunt_findings')
+        if ($hf3.Count -gt 0 -and (Get-Command Get-AttackStageMap -ErrorAction SilentlyContinue)) {
+            $smFired = @()
+            $smQuiet = @()
+            $ruleNames = @($hf3 | ForEach-Object { "$($_.Rule)" } | Sort-Object -Unique)
+            foreach ($sm in (Get-AttackStageMap)) {
+                if (@($ruleNames | Where-Object { $_ -match $sm.Pat }).Count -gt 0) { $smFired += $sm.Stage } else { $smQuiet += $sm.Stage }
+            }
+            if ($smFired.Count -gt 0) {
+                $L.Add("ATTACK CHAIN: detections touch $($smFired -join ', '). $($smQuiet.Count) other stage(s) - $($smQuiet -join ', ') - had no detections in this collection; an empty stage is no findings, not always verified clean.")
+            } else {
+                $L.Add("ATTACK CHAIN: hunt rules covered all $($smQuiet.Count) mapped stages; none fired in this collection.")
+            }
+            $L.Add("")
+        }
+    } catch { }
     # v2.71: BEST LEADS is a projection of the ONE shared lead list (csv\derived\leads.csv,
     # built + persisted by the regen via Get-TriageLeads): hunt-source rows, report ranking,
     # cap 5, same line format. With no leads.csv (old case, direct render) the block is
