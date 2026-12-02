@@ -7082,6 +7082,7 @@ function Get-AttackTacticMap {
         'T1548.002' = 'PrivEsc'; 'T1553.002' = 'DefEvade'; 'T1557' = 'CredAccess'
         'T1558' = 'CredAccess'; 'T1558.003' = 'CredAccess'; 'T1558.004' = 'CredAccess'
         'T1562.001' = 'DefEvade'; 'T1564.004' = 'DefEvade'; 'T1565.001' = 'Impact'; 'T1566.001' = 'InitAccess'; 'T1572' = 'C2'; 'T1574.002' = 'DefEvade'; 'T1584.002' = 'ResDevDev'
+        'T1052' = 'Exfil'
     }
 }
 
@@ -7101,6 +7102,7 @@ function Get-AttackStageMap {
         [pscustomobject]@{ Stage = 'Discovery';            Pat = 'Discovery command storm|Account lifecycle|Recon tool burst' }
         [pscustomobject]@{ Stage = 'Lateral movement';     Pat = 'Admin-share|SPN sweep|PsExec|atexec|wmiexec|Remote privileged logon|Service installed minutes after a remote|WinRM|Kerberos ticket issued' }
         [pscustomobject]@{ Stage = 'Command and control';  Pat = 'C2-style|DNS tunneling|DGA|NXDomain|Known-bad pattern in DNS|Suspicious-TLD|DoH|Remote-access|Named pipe|Web traffic anomaly|Upload-dominant' }
+        [pscustomobject]@{ Stage = 'Exfiltration';         Pat = 'USB device activity|Bulk egress|exfil|staging' }
         [pscustomobject]@{ Stage = 'Impact';               Pat = 'Hosts file redirects|data destruction|ransom|wipe' }
     )
 }
@@ -14547,6 +14549,63 @@ function New-HuntFindings {
         }
     }
     & $trace 'R86' 'hosts file tamper' "hosts_entries: $($r86Rows.Count) non-default entr(ies) -> $r86N finding(s)"
+
+    # ---------- R87 (v7.0): bulk egress coincident with USB device activity ----------
+    # Exfil-over-physical-medium candidate: a big upload in the 24h before a USBSTOR
+    # device's last write. Correlation, not causation - medium on purpose. SRUM hourly
+    # rows + the sync-tool exclusion keep backup/sync noise out of the window sum.
+    $r87Usb = @(Import-CaseCsv 'usb_devices')
+    $r87Srum = @(Import-CaseCsv 'srum_usage')
+    $r87Safe = 'onedrive|dropbox|googledrive|backup|sync'
+    $r87N = 0; $r87Checked = 0
+    $r87Rows = New-Object System.Collections.Generic.List[object]
+    foreach ($r in $r87Srum) {
+        $r87Leaf = ''
+        try { $r87Leaf = (Split-Path "$($r.Application)" -Leaf).ToLower() } catch { }
+        if (-not $r87Leaf) { $r87Leaf = "$($r.Application)".ToLower() }
+        if ($r87Leaf -match $r87Safe) { continue }
+        if ($r87Leaf -notmatch '\.exe$') { continue }
+        if ("$($r.Application)" -match '(?i)\\windows\\') { continue }
+        $r87T = Get-InvariantDate "$($r.Timestamp)"
+        if ($r87T -eq [datetime]::MinValue) { continue }
+        $r87S = 0L; try { $r87S = [long]"$($r.BytesSent)" } catch { }
+        $r87Rows.Add([pscustomobject]@{ T = $r87T; Leaf = $r87Leaf; Sent = $r87S })
+    }
+    if ($r87Usb.Count -gt 0 -and $r87Rows.Count -gt 0) {
+        # baseline: median hourly sent across the collected window
+        $r87Hourly = @{}
+        foreach ($r in $r87Rows) {
+            $r87Key = $r.T.ToString('yyyy-MM-dd HH')
+            if (-not $r87Hourly.ContainsKey($r87Key)) { $r87Hourly[$r87Key] = 0L }
+            $r87Hourly[$r87Key] += $r.Sent
+        }
+        $r87Med = @($r87Hourly.Values | Sort-Object)[[int][math]::Floor($r87Hourly.Count / 2)]
+        if ($r87Med -lt 1L) { $r87Med = 1L }
+        $r87Checked = 0
+        foreach ($u in (@($r87Usb) | Select-Object -First 10)) {
+            $uT = Get-InvariantDate "$($u.LastWrite)"
+            if ($uT -eq [datetime]::MinValue) { continue }
+            $r87Checked++
+            $wFrom = $uT.AddHours(-24); $wTo = $uT.AddHours(1)
+            $wSum = 0L
+            $wBy = @{}
+            foreach ($r in $r87Rows) {
+                if ($r.T -ge $wFrom -and $r.T -le $wTo) {
+                    $wSum += $r.Sent
+                    if (-not $wBy.ContainsKey($r.Leaf)) { $wBy[$r.Leaf] = 0L }
+                    $wBy[$r.Leaf] += $r.Sent
+                }
+            }
+            if ($wSum -ge 524288000L -and $wSum -ge (10 * $r87Med)) {
+                $r87Top = @($wBy.Keys | Sort-Object { $wBy[$_] } -Descending | Select-Object -First 2) -join ', '
+                $r87Ent = "$(if ("$($u.FriendlyName)".Trim()) { "$($u.FriendlyName)" } else { (Split-Path "$($u.DeviceKey)" -Leaf) })".ToLower()
+                $r87Mb = [math]::Round($wSum / 1048576.0); $r87MedMb = [math]::Round($r87Med / 1048576.0)
+                & $find 'Bulk egress coincident with USB device activity' 'medium' $r87Ent "$r87Mb MB sent (top: $r87Top) within the 24h before this device's last activity (median hourly egress: $r87MedMb MB) - staging to removable media or cloud around the copy; verify what left" 'T1052'
+                $r87N++
+            }
+        }
+    }
+    & $trace 'R87' 'usb egress coincidence' "usb_devices x srum_usage: $r87Checked device(s) checked -> $r87N finding(s)"
 
     # v6.9 R72: vulnerable-driver blocklist tamper - the zero-write turns off Defender's
     # BYOVD protection (Sigma b8421346, high, unlikely FP). Registry evidence needs Sysmon

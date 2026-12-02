@@ -25,8 +25,8 @@ try {
     Invoke-Expression (Get-Fn 'Get-AttackStageMap')
     $stages = Get-AttackStageMap
 } catch { $mapOk = $false; Write-Host "  map threw: $($_.Exception.Message)" -ForegroundColor Red }
-Check 'A1 Get-AttackStageMap exists with 10 ordered stages' ($mapOk -and @($stages).Count -eq 10)
-$expected = @('Initial access', 'Execution', 'Persistence', 'Privilege escalation', 'Defense evasion', 'Credential access', 'Discovery', 'Lateral movement', 'Command and control', 'Impact')
+Check 'A1 Get-AttackStageMap exists with 11 ordered stages' ($mapOk -and @($stages).Count -eq 11)
+$expected = @('Initial access', 'Execution', 'Persistence', 'Privilege escalation', 'Defense evasion', 'Credential access', 'Discovery', 'Lateral movement', 'Command and control', 'Exfiltration', 'Impact')
 Check 'A2 stage names and order' (@($stages | ForEach-Object { $_.Stage }) -join '|' -eq ($expected -join '|'))
 Check 'A3 stage regexes all non-empty' (@($stages | Where-Object { -not "$($_.Pat)" }).Count -eq 0)
 
