@@ -15477,6 +15477,77 @@ function Get-CaseNarrative {
     return $out.ToArray()
 }
 
+function New-MdSummary {
+    # v7.0: Markdown case summary (case_summary.md) - the ticket-paste digest. Distinct from
+    # case_draft.txt (prose narrative) and ANALYST-START-HERE.txt (folder orientation): this is
+    # the compact findings digest that pastes cleanly into an incident ticket or chat. Same
+    # inputs as the report, same honesty rules - empty sections say so, no filler.
+    $L = New-Object System.Collections.Generic.List[string]
+    $L.Add("# Ophira assessment - $Computer ($script:HostRole)")
+    $L.Add("")
+    if (-not $script:Verdict) {
+        $L.Add("The verdict engine did not run - this summary has no assessment. Review the evidence sections in report.html.")
+        return $L.ToArray()
+    }
+    $v = $script:Verdict
+    $L.Add("**Verdict: $($v.Level)** - evidence coverage $($v.ConfidencePercent)% ($($v.CoverageSourcesCollected)/$($v.CoverageSourcesTotal) sources, not a probability of compromise), $($v.Signals.Count) signal(s), $($v.Caveats.Count) caveat(s)")
+    if ("$($v.OwnerLine)") { $L.Add(""); $L.Add("$($v.OwnerLine)") }
+    if ("$($v.AnalystOverride)") { $L.Add(""); $L.Add("**ANALYST OVERRIDE:** $($v.AnalystOverride) - verdict reflects annotations.json; the evidence signals below are unchanged") }
+    $L.Add("")
+    $L.Add("Collected $($StartTime.ToString('yyyy-MM-dd HH:mm')) local - Ophira v$ScriptVersion")
+    $L.Add("")
+    # signals - strongest first, exactly as the verdict scored them
+    if (@($v.Signals).Count -gt 0) {
+        $L.Add('## Signals')
+        $L.Add('')
+        foreach ($s in @($v.Signals | Sort-Object { $_.Weight } -Descending)) {
+            $d = if ("$($s.Detail)") { " - $($s.Detail)" } else { '' }
+            $L.Add("- **$($s.Signal)** x$($s.Count)$d")
+        }
+        $L.Add('')
+    }
+    # top hunt findings - high/medium only (the report carries the full list), cap 15
+    $hf = @(Import-CaseCsv 'hunt_findings' | Where-Object { "$($_.Severity)" -match '^(high|medium)$' })
+    $hf = @($hf | Sort-Object { if ("$($_.Severity)" -eq 'high') { 0 } else { 1 } })
+    if ($hf.Count -gt 0) {
+        $L.Add('## Top findings')
+        $L.Add('')
+        $L.Add('| Severity | Rule | Entity | Evidence |')
+        $L.Add('|---|---|---|---|')
+        foreach ($f in @($hf | Select-Object -First 15)) {
+            $L.Add("| $($f.Severity) | $($f.Rule) | $($f.Entity) | $($f.Evidence) |")
+        }
+        if ($hf.Count -gt 15) { $L.Add(''); $L.Add("_+$($hf.Count - 15) more - full list in csv\\derived\\hunt_findings.csv_") }
+        $L.Add('')
+    } else {
+        $L.Add('## Findings'); $L.Add(''); $L.Add('No hunt findings in the collected evidence.'); $L.Add('')
+    }
+    # entry points - how the payload arrived (v7.0 entry-point story), cap 5
+    $ep = @(Import-CaseCsv 'entry_point')
+    if ($ep.Count -gt 0) {
+        $L.Add('## Entry points')
+        $L.Add('')
+        foreach ($e in @($ep | Select-Object -First 5)) { $L.Add("- **$($e.File)** - $($e.UrlHost): $($e.Story)") }
+        $L.Add('')
+    }
+    # IOC hits - live indicators the case matched, cap 5
+    $ioc = @(Import-CaseCsv 'flash_ioc_hits')
+    if ($ioc.Count -gt 0) {
+        $L.Add('## IOC hits')
+        $L.Add('')
+        foreach ($h in @($ioc | Select-Object -First 5)) { $L.Add("- **$($h.Indicator)** ($($h.Source)): $($h.Detail)") }
+        $L.Add('')
+    }
+    if (@($v.Caveats).Count -gt 0) {
+        $L.Add('## Caveats')
+        $L.Add('')
+        foreach ($cv in @($v.Caveats)) { $L.Add("- $cv") }
+        $L.Add('')
+    }
+    $L.Add('> Machine-generated triage draft - review report.html before acting on this summary.')
+    return $L.ToArray()
+}
+
 function ConvertFrom-SrumCsv {
     # v2.59: normalize one SrumECmd NetworkUsages CSV into the case schema - 'Application'
     # matches the entity binFromRow list and the report's top-consumer column patterns, so
@@ -15909,6 +15980,10 @@ function Invoke-RegenerateOutputs {
     & $rgStep 'case draft' 'Get-CaseNarrative' {
         Get-CaseNarrative | Set-Content -LiteralPath (Join-Path $CaseDir 'case_draft.txt') -Encoding UTF8
         $rgInfo['note'] = 'case_draft.txt'
+    }
+    & $rgStep 'md summary' 'New-MdSummary' {
+        New-MdSummary | Set-Content -LiteralPath (Join-Path $CaseDir 'case_summary.md') -Encoding UTF8
+        $rgInfo['note'] = 'case_summary.md'
     }
     & $rgStep 'findings json' 'New-FindingsJson' {
         New-FindingsJson -CaseDir $CaseDir
