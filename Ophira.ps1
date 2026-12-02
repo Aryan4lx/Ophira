@@ -1,4 +1,4 @@
-<#
+﻿<#
 Ophira v7.0  -  Windows Endpoint Triage Toolkit
 READ-ONLY by design: never modifies the system, only reads and copies data
 into its own output folder. Intended to be handed to a system owner or run
@@ -2069,6 +2069,27 @@ function New-FleetTrend {
     return @($rows.ToArray() | Sort-Object -Property @{Expression = { $prio["$($_.Change)"] } }, 'About')
 }
 
+# v7.0 fleet-over-time: keep every sweep's per-host verdicts (fleet_history.csv grows by one
+# column per sweep in the report) so verdict drift across sweeps is visible at a glance.
+function New-FleetHistory {
+    param($PrevHistory, $CurrHosts, [string]$SweepStamp)
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($h in @($PrevHistory)) { $rows.Add($h) }
+    foreach ($h in @($CurrHosts)) {
+        $rk = 0; try { $rk = [int]"$($h.VerdictRank)" } catch { }
+        $rows.Add([pscustomobject]@{
+            Sweep = $SweepStamp
+            Host = "$($h.Host)"
+            Verdict = "$($h.Verdict)"
+            Rank = $rk
+            Confidence = "$($h.Confidence)"
+            Signals = "$($h.Signals)"
+            Preset = "$($h.Preset)"
+        })
+    }
+    return @($rows.ToArray())
+}
+
 function Invoke-AnalyzeMode {
     param([string]$Path, [string]$HayabusaExe)
     if (-not (Test-Path $Path)) { Write-Host "Path not found: $Path" -ForegroundColor Red; return }
@@ -2389,8 +2410,8 @@ $fleetUsb = New-Object System.Collections.Generic.List[object]  # v6.7: per-host
     }
     # v7.0 fleet-over-time: snapshot the PREVIOUS sweep's fleet outputs BEFORE the exports
     # below overwrite them, so the trend diff can compare this sweep against the last one.
-    $prevHosts = @(); $prevFindings = @(); $prevCampaigns = @()
-    foreach ($pvName in @('fleet_hosts.csv', 'fleet_report.csv', 'fleet_campaigns.csv')) {
+    $prevHosts = @(); $prevFindings = @(); $prevCampaigns = @(); $prevHistory = @()
+    foreach ($pvName in @('fleet_hosts.csv', 'fleet_report.csv', 'fleet_campaigns.csv', 'fleet_history.csv')) {
         $pfFile = Join-Path $OutFolder $pvName
         if (Test-Path $pfFile) {
             try {
@@ -2399,6 +2420,7 @@ $fleetUsb = New-Object System.Collections.Generic.List[object]  # v6.7: per-host
                     'fleet_hosts.csv' { $prevHosts = $pvRows }
                     'fleet_report.csv' { $prevFindings = $pvRows }
                     'fleet_campaigns.csv' { $prevCampaigns = $pvRows }
+                    'fleet_history.csv' { $prevHistory = $pvRows }
                 }
             } catch { Write-Host "  cannot read previous $pvName - trend baseline partial" -ForegroundColor DarkYellow }
         }
@@ -2485,6 +2507,16 @@ $fleetUsb = New-Object System.Collections.Generic.List[object]  # v6.7: per-host
     $findings | Sort-Object Host, Type | Export-Csv -LiteralPath $reportCsv -NoTypeInformation -Encoding UTF8
     $hostsCsv = Join-Path $OutFolder 'fleet_hosts.csv'
     $hosts | Sort-Object Host | Select-Object Host, Client, Verdict, VerdictRank, Confidence, Role, Preset, Signals, Caveats, Collected, Admin, Sysmon, Source, CaseID | Export-Csv -LiteralPath $hostsCsv -NoTypeInformation -Encoding UTF8
+    # v7.0 fleet-over-time: append this sweep's per-host verdicts (fleet_history.csv grows by
+    # one column per sweep in the report - the drift table reads it)
+    $histRows = @(New-FleetHistory -PrevHistory $prevHistory -CurrHosts @($hosts) -SweepStamp (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))
+    $histRows | Export-Csv -LiteralPath (Join-Path $OutFolder 'fleet_history.csv') -NoTypeInformation -Encoding UTF8
+    $sv = @($prevHistory | ForEach-Object { "$($_.Sweep)" } | Sort-Object -Unique).Count + 1
+    if ($prevHistory.Count -ge 1) {
+        Write-Host "  FLEET HISTORY: sweep #$sv recorded (per-host verdicts appended -> fleet_history.csv)" -ForegroundColor Cyan
+    } else {
+        Write-Host "  FLEET HISTORY: first sweep recorded (fleet_history.csv accumulates verdicts across sweeps)" -ForegroundColor DarkGray
+    }
 
     $fleetHtml = Join-Path $OutFolder 'fleet_report.html'
     $css = @'
@@ -2556,6 +2588,26 @@ a{color:#7aa2f7;text-decoration:none}a:hover{color:#9ec1f0}.foot{margin-top:40px
             $null = $fsb.AppendLine("<tr><td><span class='$tcls'>$(ConvertTo-HtmlEsc $tr.Change)</span></td><td><b>$(ConvertTo-HtmlEsc $tr.About)</b></td><td class='path'>$(ConvertTo-HtmlEsc $tr.Detail)</td></tr>")
         }
         $null = $fsb.AppendLine("</table><div class='meta'>Diffed against the previous sweep's fleet outputs found in this folder (fleet_hosts.csv / fleet_report.csv / fleet_campaigns.csv as of the last -Mode Analyze run). Escalations and new shared indicators are the fastest read on whether an incident is spreading between sweeps. Full list: fleet_trend.csv.</div>")
+    }
+    if ($histRows.Count -gt 0) {
+        $swList = @($histRows | ForEach-Object { "$($_.Sweep)" } | Sort-Object -Unique)
+        $swShow = @($swList | Select-Object -Last 8)
+        $headCells = ''
+        foreach ($sw in $swShow) { $headCells += "<th>$(ConvertTo-HtmlEsc $sw)</th>" }
+        $null = $fsb.AppendLine("<h2>Verdict history across sweeps (oldest to newest)</h2><table><tr><th>Host</th>$headCells</tr>")
+        foreach ($h in ($hosts | Sort-Object Host)) {
+            $cells = ''
+            foreach ($sw in $swShow) {
+                $hr = @($histRows | Where-Object { "$($_.Sweep)" -eq "$sw" -and "$($_.Host)" -eq "$($h.Host)" })
+                if ($hr.Count -gt 0) {
+                    $cells += "<td class='V$($hr[0].Rank)'>$(ConvertTo-HtmlEsc $hr[0].Verdict)</td>"
+                } else {
+                    $cells += '<td>-</td>'
+                }
+            }
+            $null = $fsb.AppendLine("<tr><td><b>$(ConvertTo-HtmlEsc $h.Host)</b></td>$cells</tr>")
+        }
+        $null = $fsb.AppendLine("</table><div class='meta'>One column per fleet sweep recorded in this folder (fleet_history.csv, last 8 of $($swList.Count)). Colour follows the verdict rank; a dash means the host was not collected in that sweep. Red drift toward the right is a host getting worse over time.</div>")
     }
     if ($lateral.Count -gt 0) {
         $null = $fsb.AppendLine("<h2>Lateral movement chains (share access between collected hosts)</h2><table><tr><th>From</th><th>To</th><th>Account</th><th>Share</th><th>Target</th><th>Time</th><th>Source IP</th></tr>")
@@ -19451,6 +19503,7 @@ if ($ExitVerdict -and $script:Verdict) {
     if ($rank -ge 2) { exit $rank }
 }
 exit 0
+
 
 
 

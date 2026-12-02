@@ -250,8 +250,10 @@ if ($lines4.Count -ge 6100) {
     #    sit at 7101 (below - collector PID, try/catch) and 10844 (above - SRUM byte casts,
     #    deliberately outside the window)
     # v7.0 (R85 + R86): hunt rules + hosts collector + report section shifted +49;
-    #    window start moved past the 7101 guarded cast
-    $region4 = ($lines4[7103..10700] -join "`n")
+    #    window start moved past the guarded cast
+    # v7.0 (fleet history): New-FleetHistory + wiring shifted +33; casts now at 7153
+    #    (below - collector PID, try/catch) and 10930 (above - SRUM byte casts)
+    $region4 = ($lines4[7156..10733] -join "`n")
     Check "B5: no bare [int]quoted casts left in the report region" (-not $region4.Contains('[int]"$('))
     Check "B5: no bare [double]quoted casts left in the report region" (-not $region4.Contains('[double]"$('))
     Check "B5: no bare [long]quoted casts left in the report region" (-not $region4.Contains('[long]"$('))
