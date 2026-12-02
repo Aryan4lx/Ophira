@@ -6998,6 +6998,48 @@ function Get-AttackStageMap {
     )
 }
 
+function Get-TimelineBuckets {
+    # v7.0: chronological attack-window buckets for the Activity picture. Adaptive bucket
+    # size (1h/6h/1d/7d, smallest that stays under MaxBuckets) so short bursts and
+    # month-long cases both render readably; leading/trailing empty buckets trimmed so the
+    # chart starts at the first event. Pure function - test_v410 pins the bucket math.
+    # Locale-safe via Get-InvariantDate; unparseable timestamps drop silently.
+    param([string[]]$Times, [string[]]$FindingTimes, [int]$MaxBuckets = 120)
+    $tl = New-Object System.Collections.Generic.List[datetime]
+    foreach ($t in $Times) { $d = Get-InvariantDate $t; if ($d -ne [datetime]::MinValue) { $tl.Add($d) } }
+    if ($tl.Count -eq 0) { return @() }
+    $ft = New-Object System.Collections.Generic.List[datetime]
+    foreach ($t in $FindingTimes) { $d = Get-InvariantDate $t; if ($d -ne [datetime]::MinValue) { $ft.Add($d) } }
+    $min = ($tl | Measure-Object -Minimum).Minimum
+    $max = ($tl | Measure-Object -Maximum).Maximum
+    $span = ($max - $min).Ticks
+    if ($span -le 0) { $span = [TimeSpan]::FromHours(1).Ticks }
+    $size = $null
+    foreach ($cand in @([TimeSpan]::FromHours(1), [TimeSpan]::FromHours(6), [TimeSpan]::FromDays(1), [TimeSpan]::FromDays(7))) {
+        if ([Math]::Ceiling($span / $cand.Ticks) -le $MaxBuckets) { $size = $cand; break }
+    }
+    if (-not $size) { $size = [TimeSpan]::FromDays(30) }
+    $szT = $size.Ticks
+    $start = $min.Ticks - ($min.Ticks % $szT)
+    $nB = [int]([Math]::Ceiling(($max.Ticks - $start) / $szT)) + 1
+    $rows = New-Object System.Collections.Generic.List[object]
+    for ($i = 0; $i -lt $nB; $i++) {
+        $bs = $start + $i * $szT
+        $rows.Add([pscustomobject]@{ Start = [datetime]$bs; End = [datetime]($bs + $szT); Count = 0; Findings = 0 })
+    }
+    foreach ($d in $tl) {
+        $ix = [int][Math]::Floor(($d.Ticks - $start) / $szT)
+        if ($ix -ge 0 -and $ix -lt $rows.Count) { $rows[$ix].Count++ }
+    }
+    foreach ($d in $ft) {
+        $ix = [int][Math]::Floor(($d.Ticks - $start) / $szT)
+        if ($ix -ge 0 -and $ix -lt $rows.Count) { $rows[$ix].Findings++ }
+    }
+    while ($rows.Count -gt 1 -and $rows[0].Count -eq 0 -and $rows[0].Findings -eq 0) { $rows.RemoveAt(0) }
+    while ($rows.Count -gt 1 -and $rows[$rows.Count - 1].Count -eq 0 -and $rows[$rows.Count - 1].Findings -eq 0) { $rows.RemoveAt($rows.Count - 1) }
+    return @($rows.ToArray())
+}
+
 function Test-SigmaSelfNoise {
     # v2.55: a Sigma row is self-noise when it fired on Ophira's own collection activity -
     # our PIDs (captured at collection start) or our kit/case paths in the event text.
@@ -7901,6 +7943,38 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
         [void]$actB.Append('</div></div>')
     } else {
         [void]$actB.Append("<div class='card meta'>No timestamped master-timeline rows - the density chart needs csv\supertimeline.csv.</div>")
+    }
+    # (a2) v7.0: chronological attack-window chart - the weekday x hour grid above shows
+    # patterns, this shows WHEN things happened in sequence, with hunt-finding times marked.
+    $tlBuckets = @()
+    if (Get-Command Get-TimelineBuckets -ErrorAction SilentlyContinue) {   # harness extraction guard
+        $tlFt = @($huntRows | ForEach-Object { "$($_.EvidenceTime)" } | Where-Object { $_ })
+        $tlBuckets = Get-TimelineBuckets -Times @($tlRows | ForEach-Object { "$($_.Timestamp)" }) -FindingTimes $tlFt
+    }
+    if ($tlBuckets.Count -gt 0) {
+        $tlMax = ($tlBuckets | ForEach-Object { $_.Count } | Measure-Object -Maximum).Maximum
+        $tlW = 720.0; $tlH = 96.0
+        $tlGap = if ($tlBuckets.Count -gt 60) { 1.0 } else { 2.0 }
+        $tlBw = [Math]::Max(1.0, $tlW / $tlBuckets.Count - $tlGap)
+        $tlSv = New-Object System.Text.StringBuilder
+        [void]$tlSv.Append("<svg viewBox='0 0 $tlW $($tlH + 4)' preserveAspectRatio='none' style='width:100%;height:auto' role='img'>")
+        $tlI = 0
+        foreach ($tb in $tlBuckets) {
+            if ($tb.Count -gt 0 -and $tlMax -gt 0) {
+                $tlBh = [Math]::Max(2.0, [Math]::Sqrt($tb.Count) / [Math]::Sqrt($tlMax) * $tlH)
+                $tlY = $tlH - $tlBh
+                $tlHi = $tb.Findings -gt 0
+                $tlFill = if ($tlHi) { 'var(--bad)' } else { 'var(--acc)' }
+                $tlTitle = "$($tb.Start.ToString('yyyy-MM-dd HH:mm')) - $($tb.Count) event(s)$(if ($tb.Findings -gt 0) { ", $($tb.Findings) hunt finding(s)" })"
+                [void]$tlSv.Append("<rect x='$($tlX = $tlI * ($tlBw + $tlGap); $tlX.ToString('0.0'))' y='$($tlY.ToString('0.0'))' width='$($tlBw.ToString('0.0'))' height='$($tlBh.ToString('0.0'))' fill='$tlFill'><title>$(ConvertTo-HtmlEsc $tlTitle)</title></rect>")
+            }
+            $tlI++
+        }
+        [void]$tlSv.Append('</svg>')
+        $tlMid = $tlBuckets[[int][Math]::Floor($tlBuckets.Count / 2)]
+        $tlSz = $tlBuckets[0].End - $tlBuckets[0].Start
+        $tlSzTxt = if ($tlSz.TotalDays -ge 1) { "$([int]$tlSz.TotalDays)-day" } elseif ($tlSz.TotalHours -ge 1) { "$([int]$tlSz.TotalHours)-hour" } else { "$([int]$tlSz.TotalMinutes)-min" }
+        [void]$actB.Append("<div class='card' style='margin-top:10px'><div class='meta' style='margin-bottom:6px'><b>Attack window (chronological)</b> - event density over the case window, bucket = $tlSzTxt; red bars mark buckets containing hunt finding(s). Hover a bar for its exact count.</div>$tlSv<div class='meta' style='margin-top:4px'>$($tlBuckets[0].Start.ToString('yyyy-MM-dd HH:mm')) &nbsp;&middot;&nbsp; $($tlMid.Start.ToString('yyyy-MM-dd HH:mm')) &nbsp;&middot;&nbsp; $($tlBuckets[$tlBuckets.Count - 1].End.ToString('yyyy-MM-dd HH:mm'))</div></div>")
     }
     # (b) hunt-finding severity mix + (c) top public talkers (red = provider unknown/unresolved)
     $sevCnt = @{ high = 0; medium = 0; low = 0; info = 0 }

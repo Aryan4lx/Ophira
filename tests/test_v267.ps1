@@ -243,10 +243,13 @@ if ($lines4.Count -ge 6100) {
     #    MOTW, hunt R77-R79, desc/emptyWhy rows)
     # v7.0 (fleet trend): New-FleetTrend + prev-snapshot in Analyze pushed everything +~110 more
     # v7.0 (entry point): New-EntryPointStory (~+123 lines at 3207) + report/desc/emptyWhy rows
-    #    shifted the region again; window re-centered on markers: procTop 8183, SRUM 8870,
-    #    chains 8907, rcCol 9055; cast guards sit at 7019 (below) and 10491 (above - the
-    #    try/catch-guarded SRUM byte casts start there, deliberately outside the window)
-    $region4 = ($lines4[7030..10465] -join "`n")
+    #    shifted the region again
+    # v7.0 (posture + R82/R83 + timeline chart): Get-AttackStageMap, R82/R83 hunt rules,
+    #    Get-TimelineBuckets (+45) and the Activity chronological card (+31) shifted the region
+    #    again; window re-centered on markers: procTop 8426, rcCol 9311; guarded quoted casts
+    #    sit at 7052 (below - collector PID, try/catch) and 10783 (above - SRUM byte casts,
+    #    deliberately outside the window)
+    $region4 = ($lines4[7100..10700] -join "`n")
     Check "B5: no bare [int]quoted casts left in the report region" (-not $region4.Contains('[int]"$('))
     Check "B5: no bare [double]quoted casts left in the report region" (-not $region4.Contains('[double]"$('))
     Check "B5: no bare [long]quoted casts left in the report region" (-not $region4.Contains('[long]"$('))
