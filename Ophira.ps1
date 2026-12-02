@@ -2598,15 +2598,22 @@ a{color:#7aa2f7;text-decoration:none}a:hover{color:#9ec1f0}.foot{margin-top:40px
     if ($histRows.Count -gt 0) {
         $swList = @($histRows | ForEach-Object { "$($_.Sweep)" } | Sort-Object -Unique)
         $swShow = @($swList | Select-Object -Last 8)
+        # v7.0: one keyed lookup for table + drift chart (was hosts x sweeps Where-Object over the
+        # ever-growing history - quadratic at scale)
+        $rankMap = @{}
+        foreach ($rw in $histRows) {
+            $rk = 0
+            if ([int]::TryParse("$($rw.Rank)", [ref]$rk)) { $rankMap["$($rw.Sweep)|$($rw.Host)"] = [pscustomobject]@{ Rank = $rk; Verdict = "$($rw.Verdict)" } }
+        }
         $headCells = ''
         foreach ($sw in $swShow) { $headCells += "<th>$(ConvertTo-HtmlEsc $sw)</th>" }
         $null = $fsb.AppendLine("<h2>Verdict history across sweeps (oldest to newest)</h2><table><tr><th>Host</th>$headCells</tr>")
         foreach ($h in ($hosts | Sort-Object Host)) {
             $cells = ''
             foreach ($sw in $swShow) {
-                $hr = @($histRows | Where-Object { "$($_.Sweep)" -eq "$sw" -and "$($_.Host)" -eq "$($h.Host)" })
-                if ($hr.Count -gt 0) {
-                    $cells += "<td class='V$($hr[0].Rank)'>$(ConvertTo-HtmlEsc $hr[0].Verdict)</td>"
+                $hr = $rankMap["$sw|$($h.Host)"]
+                if ($null -ne $hr) {
+                    $cells += "<td class='V$($hr.Rank)'>$(ConvertTo-HtmlEsc $hr.Verdict)</td>"
                 } else {
                     $cells += '<td>-</td>'
                 }
@@ -2615,11 +2622,6 @@ a{color:#7aa2f7;text-decoration:none}a:hover{color:#9ec1f0}.foot{margin-top:40px
         }
         $null = $fsb.AppendLine("</table><div class='meta'>One column per fleet sweep recorded in this folder (fleet_history.csv, last 8 of $($swList.Count)). Colour follows the verdict rank; a dash means the host was not collected in that sweep. Red drift toward the right is a host getting worse over time.</div>")
         # v7.0: drift chart - one line per host, x = the same last-8 sweep window, y = verdict rank
-        $rankMap = @{}
-        foreach ($rw in $histRows) {
-            $rk = 0
-            if ([int]::TryParse("$($rw.Rank)", [ref]$rk)) { $rankMap["$($rw.Sweep)|$($rw.Host)"] = $rk }
-        }
         $chartHosts = @($hosts | Sort-Object Host | Select-Object -First 12)
         $series = ''
         if ($swShow.Count -ge 1 -and $chartHosts.Count -ge 1) {
@@ -2648,7 +2650,7 @@ a{color:#7aa2f7;text-decoration:none}a:hover{color:#9ec1f0}.foot{margin-top:40px
                 for ($si = 0; $si -lt $swShow.Count; $si++) {
                     $key = "$($swShow[$si])|$($h.Host)"
                     if ($rankMap.ContainsKey($key)) {
-                        $latestRank = $rankMap[$key]
+                        $latestRank = $rankMap[$key].Rank
                         $px = $cw0 + $si * $stepX
                         $py = $ch0 + $latestRank * $stepY
                         $pts.Add(("{0:0.0},{1:0.0}" -f $px, $py))

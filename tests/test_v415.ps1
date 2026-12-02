@@ -39,7 +39,7 @@ $iHostsExport = $script:src.IndexOf("Export-Csv -LiteralPath `$hostsCsv")
 $iHistCall = $script:src.IndexOf('New-FleetHistory -PrevHistory')
 Check "W3: history appended after this sweep's fleet_hosts.csv is final" ($iHistCall -gt $iHostsExport -and $iHistCall -gt 0)
 Check "W4: fleet report renders a verdict-history section" ($script:src.Contains('Verdict history across sweeps'))
-Check "W5: history section reuses the V-rank badge classes" ($script:src.Contains("V`$(`$hr[0].Rank)"))
+Check "W5: history section reuses the V-rank badge classes" ($script:src.Contains("V`$(`$hr.Rank)"))
 Check "W6: history meta explains the csv + honest missing-sweep dash" ($script:src.Contains('fleet_history.csv') -and $script:src.Contains('not collected in that sweep'))
 Check "W7: last 8 sweeps cap on columns" ($script:src.Contains('Select-Object -Last 8'))
 
