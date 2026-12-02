@@ -8,7 +8,7 @@
 #   - non-Microsoft scheduled task running the payload from a user-writable path
 # Missing artifact families are simply absent (coverage reports them honestly).
 #   usage:  powershell -File tests\make_fixture_case.ps1 -Dest <dir>   (creates <dir>)
-param([Parameter(Mandatory = $true)][string]$Dest, [string]$RepoRoot = '')
+param([Parameter(Mandatory = $true)][string]$Dest, [string]$RepoRoot = '', [string]$ComputerName = 'FIXTURE-BOX')
 $ErrorActionPreference = 'Stop'
 if (-not $RepoRoot) { $RepoRoot = Split-Path -Parent $PSScriptRoot }
 if (Test-Path -LiteralPath $Dest) { Remove-Item -LiteralPath $Dest -Recurse -Force }
@@ -24,11 +24,12 @@ $T0 = [datetime]::new(2026, 11, 15, 9, 14, 0)      # fixed clock -> deterministi
 function Stamp([int]$MinOff, [int]$SecOff = 0) { $T0.AddMinutes($MinOff).AddSeconds($SecOff).ToString('yyyy-MM-dd HH:mm:ss') }
 
 # ---- case.json (Parse/Analyze adopt identity + admin/sysmon truth from here) ----
-@'
+# ComputerName distinct per package when building multi-host fleet fixtures (host identity comes from here)
+@"
 {
   "CaseID": "FIXTURE-XRAY-20261115",
-  "Host": "FIXTURE-BOX",
-  "Computer": "FIXTURE-BOX",
+  "Host": "$ComputerName",
+  "Computer": "$ComputerName",
   "CreatedUTC": "2026-11-15T10:30:00.0000000Z",
   "CollectedUTC": "2026-11-15T10:30:00.0000000Z",
   "Role": "Workstation",
@@ -38,7 +39,7 @@ function Stamp([int]$MinOff, [int]$SecOff = 0) { $T0.AddMinutes($MinOff).AddSeco
   "OphiraVersion": "5.0",
   "LogHours": 0
 }
-'@ | Out-File -LiteralPath (Join-Path $Dest 'case.json') -Encoding utf8
+"@ | Out-File -LiteralPath (Join-Path $Dest 'case.json') -Encoding utf8
 
 # ---- volatile: live process + connections + DNS cache ----
 Write-Csv 'volatile' 'processes' @(

@@ -2614,6 +2614,60 @@ a{color:#7aa2f7;text-decoration:none}a:hover{color:#9ec1f0}.foot{margin-top:40px
             $null = $fsb.AppendLine("<tr><td><b>$(ConvertTo-HtmlEsc $h.Host)</b></td>$cells</tr>")
         }
         $null = $fsb.AppendLine("</table><div class='meta'>One column per fleet sweep recorded in this folder (fleet_history.csv, last 8 of $($swList.Count)). Colour follows the verdict rank; a dash means the host was not collected in that sweep. Red drift toward the right is a host getting worse over time.</div>")
+        # v7.0: drift chart - one line per host, x = the same last-8 sweep window, y = verdict rank
+        $rankMap = @{}
+        foreach ($rw in $histRows) {
+            $rk = 0
+            if ([int]::TryParse("$($rw.Rank)", [ref]$rk)) { $rankMap["$($rw.Sweep)|$($rw.Host)"] = $rk }
+        }
+        $chartHosts = @($hosts | Sort-Object Host | Select-Object -First 12)
+        $series = ''
+        if ($swShow.Count -ge 1 -and $chartHosts.Count -ge 1) {
+            $cw = 760; $ch = 190; $cpadL = 46; $cpadR = 14; $cpadT = 12; $cpadB = 26
+            $cw0 = $cpadL; $cw1 = $cw - $cpadR; $ch0 = $cpadT; $ch1 = $ch - $cpadB
+            $stepX = if ($swShow.Count -gt 1) { ($cw1 - $cw0) / ($swShow.Count - 1) } else { 0 }
+            $stepY = ($ch1 - $ch0) / 4
+            $rankColor = @{ 4 = '#ff8789'; 3 = '#ff8789'; 2 = '#e0af68'; 1 = '#7ee2a8'; 0 = '#9ec1f0' }
+            $grid = ''
+            foreach ($r in 0..4) {
+                $gy = [int]($ch0 + $r * $stepY)
+                $lbl = @('none', 'low', 'med', 'high', 'crit')[$r]
+                $grid += "<line x1='$cw0' y1='$gy' x2='$cw1' y2='$gy' stroke='#232b3d' stroke-width='1'/><text x='4' y='$($gy + 4)' fill='#6b7691' font-size='11'>$lbl</text>"
+            }
+            $xt = ''
+            for ($si = 0; $si -lt $swShow.Count; $si++) {
+                $lx = [int]($cw0 + $si * $stepX)
+                $st = "$($swShow[$si])"
+                if ($st.Length -gt 10) { $st = $st.Substring(0, 10) }
+                $anch = if ($si -eq 0) { 'start' } elseif ($si -eq $swShow.Count - 1) { 'end' } else { 'middle' }
+                $xt += "<text x='$lx' y='$($ch - 6)' fill='#6b7691' font-size='10' text-anchor='$anch'>$(ConvertTo-HtmlEsc $st)</text>"
+            }
+            foreach ($h in $chartHosts) {
+                $pts = New-Object System.Collections.Generic.List[string]
+                $latestRank = -1
+                for ($si = 0; $si -lt $swShow.Count; $si++) {
+                    $key = "$($swShow[$si])|$($h.Host)"
+                    if ($rankMap.ContainsKey($key)) {
+                        $latestRank = $rankMap[$key]
+                        $px = $cw0 + $si * $stepX
+                        $py = $ch0 + $latestRank * $stepY
+                        $pts.Add(("{0:0.0},{1:0.0}" -f $px, $py))
+                    }
+                }
+                if ($latestRank -lt 0) { continue }
+                $col = $rankColor[[Math]::Max(0, $latestRank)]
+                $tip = "$(ConvertTo-HtmlEsc $h.Host) - latest rank $latestRank"
+                if ($pts.Count -ge 2) {
+                    $series += "<polyline points='$($pts.ToArray() -join ' ')' fill='none' stroke='$col' stroke-width='2' opacity='0.85'><title>$tip</title></polyline>"
+                } else {
+                    $p0 = if ($pts.Count -gt 0) { ($pts[0] -split ',') } else { @("$cw0", "$($ch0 + $latestRank * $stepY)") }
+                    $series += "<circle cx='$($p0[0])' cy='$($p0[1])' r='4' fill='$col'><title>$tip</title></circle>"
+                }
+            }
+            if ($series.Length -gt 0) {
+                $null = $fsb.AppendLine("<svg width='100%' height='$ch' viewBox='0 0 $cw $ch' preserveAspectRatio='xMidYMid meet' style='background:#0b0e14'>$grid$xt$series</svg><div class='meta'>Verdict drift chart: one line per host (up to 12, alphabetical), sweep stamps along the x axis, verdict rank 0 (none) to 4 (critical) on the y. A dash in the table above means that host has no point for that sweep. Falling lines are hosts recovering; rising lines toward crit are the ones to open first.</div>")
+            }
+        }
     }
     if ($lateral.Count -gt 0) {
         $null = $fsb.AppendLine("<h2>Lateral movement chains (share access between collected hosts)</h2><table><tr><th>From</th><th>To</th><th>Account</th><th>Share</th><th>Target</th><th>Time</th><th>Source IP</th></tr>")
