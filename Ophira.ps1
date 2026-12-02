@@ -6967,7 +6967,7 @@ function Get-AttackTacticMap {
         'T1036' = 'DefEvade'; 'T1036.003' = 'DefEvade'; 'T1036.005' = 'DefEvade'
         'T1041' = 'Exfil'; 'T1047' = 'Exec'; 'T1053.003' = 'Persis'; 'T1053.005' = 'Persis'
         'T1055' = 'DefEvade'; 'T1055.012' = 'DefEvade'; 'T1059' = 'Exec'; 'T1059.001' = 'Exec'; 'T1070.006' = 'DefEvade'
-        'T1071' = 'C2'; 'T1071.004' = 'C2'; 'T1078' = 'DefEvade'; 'T1082' = 'Disc'; 'T1087' = 'Disc'
+        'T1071' = 'C2'; 'T1071.004' = 'C2'; 'T1078' = 'DefEvade'; 'T1082' = 'Disc'; 'T1087' = 'Disc'; 'T1568.002' = 'C2'
         'T1091' = 'LatMov'; 'T1095' = 'C2'; 'T1098' = 'Persis'; 'T1098.004' = 'Persis'; 'T1105' = 'C2'; 'T1110.003' = 'CredAccess'
         'T1136' = 'Persis'
         'T1112' = 'DefEvade'; 'T1124' = 'Disc'; 'T1190' = 'InitAccess'; 'T1197' = 'DefEvade'
@@ -6977,6 +6977,25 @@ function Get-AttackTacticMap {
         'T1558' = 'CredAccess'; 'T1558.003' = 'CredAccess'; 'T1558.004' = 'CredAccess'
         'T1562.001' = 'DefEvade'; 'T1564.004' = 'DefEvade'; 'T1566.001' = 'InitAccess'; 'T1572' = 'C2'; 'T1574.002' = 'DefEvade'; 'T1584.002' = 'ResDevDev'
     }
+}
+
+function Get-AttackStageMap {
+    # v7.0: kill-chain posture - ordered stages with regex families over hunt rule names.
+    # Coarse on purpose: one rule may inform several stages (a Hidden run-key is both
+    # persistence and evasion). The posture view shows where the tool's detection mass
+    # sits per stage and which stages fired on THIS case. When adding a hunt rule, check
+    # its name matches at least one pattern here - test_v409 B2 guards the drift.
+    return @(
+        [pscustomobject]@{ Stage = 'Initial access';       Pat = 'Internet-origin|Webshell|Web server spawned|Office app spawned|Audit-CVE|RDP logon from public' }
+        [pscustomobject]@{ Stage = 'Execution';            Pat = 'Decoded PowerShell|LOLBin service|MUICache|USB|Typed|Off-hours|Mass binary|WMI-spawned shell|BITS|System process with wrong parent|Downloaded then executed' }
+        [pscustomobject]@{ Stage = 'Persistence';          Pat = 'Run[ -]key|ADIDNS|Startup|Scheduled task|TaskCache|Service binary|Service install preceded|RDP ServiceDll|SSH authorized_keys|WMI (event subscription|temporary)' }
+        [pscustomobject]@{ Stage = 'Privilege escalation'; Pat = 'UAC bypass|Vulnerable driver' }
+        [pscustomobject]@{ Stage = 'Defense evasion';      Pat = 'Defender|Renamed LOLBin|Misplaced|side-load|Test-signing|Integrity checks|Timestomping|File creation time|Timestamp anomaly|Hidden|Sysmon configuration|Process image tampering|Direct volume access|ShimCache|packing indicators|ADS on executable|Cross-process injection|Known-bad name pattern|Lookalike|Svchost masquerade' }
+        [pscustomobject]@{ Stage = 'Credential access';    Pat = 'LSASS|AS-REP|Kerberoasting|Password spray|DCSync|ntds\.dit|NTLM clear-text|Kerberos ticket' }
+        [pscustomobject]@{ Stage = 'Discovery';            Pat = 'Discovery command storm|Account lifecycle|Recon tool burst' }
+        [pscustomobject]@{ Stage = 'Lateral movement';     Pat = 'Admin-share|SPN sweep|PsExec|atexec|wmiexec|Remote privileged logon|WinRM|Kerberos ticket issued' }
+        [pscustomobject]@{ Stage = 'Command and control';  Pat = 'C2-style|DNS tunneling|DGA|NXDomain|Known-bad pattern in DNS|Suspicious-TLD|DoH|Remote-access|Named pipe|Web traffic anomaly|Upload-dominant' }
+    )
 }
 
 function Test-SigmaSelfNoise {
@@ -8514,6 +8533,24 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
     } else {
         $null = $sb.AppendLine("<div class='meta'>No hunt findings - all techniques clean.</div>")
     }
+
+    # ---------- attack-chain posture (v7.0 - detection mass per kill-chain stage) ----------
+    $null = $sb.AppendLine("<h3>Attack chain coverage (rule posture per stage)</h3>")
+    $null = $sb.AppendLine("<table><tr><th>Kill-chain stage</th><th>Rules fired</th><th>What fired (rule - entity)</th></tr>")
+    $smRows = @(); if (Get-Command Get-AttackStageMap -ErrorAction SilentlyContinue) { $smRows = @(Get-AttackStageMap) }   # harness extraction guard
+    foreach ($smRow in $smRows) {
+        $smHits = @($huntRows | Where-Object { "$($_.Rule)" -match $smRow.Pat })
+        if ($smHits.Count -gt 0) {
+            $smHi = @($smHits | Where-Object { "$($_.Severity)" -eq 'high' }).Count
+            $smCls = if ($smHi -gt 0) { 'crit' } else { 'med' }
+            $smDetail = (($smHits | Select-Object -First 4 | ForEach-Object { "$($_.Rule) - $($_.Entity)" }) -join '; ')
+            if ($smHits.Count -gt 4) { $smDetail += "; +$($smHits.Count - 4) more" }
+            $null = $sb.AppendLine("<tr><td><b>$(ConvertTo-HtmlEsc $smRow.Stage)</b></td><td class='$smCls'><b>$($smHits.Count)</b></td><td class='path'>$(ConvertTo-HtmlEsc $smDetail)</td></tr>")
+        } else {
+            $null = $sb.AppendLine("<tr><td>$(ConvertTo-HtmlEsc $smRow.Stage)</td><td class='info'>0</td><td class='info'>checked - nothing fired</td></tr>")
+        }
+    }
+    $null = $sb.AppendLine("</table><div class='meta'>The tool's hunt rules mapped to kill-chain stages (one rule can inform several stages). Fired counts are findings from THIS case - the table shows both where activity concentrated and which technique families the tool checked and found clean (for families whose telemetry is missing, see the Coverage section - an empty stage is 'no findings', not always 'verified clean'). Source: csv\hunt_findings.csv</div>")
 
     # ---------- recon sessions (v2.85 - the SANS-2017 recon-scan view) ----------
     if ($reconSessions.Count -gt 0) {
@@ -14183,6 +14220,62 @@ function New-HuntFindings {
         & $find 'Decoded PowerShell payload downloads and executes' 'medium' "$($r81r.Marker)" "$($r81r.Time) -> $($r81snip.Substring(0, [Math]::Min(140, $r81snip.Length)))" 'T1059.001'
     }
     & $trace 'R81' 'encoded PS payload decode' "powershell_events 4104 -> $($r81Rows.Count) encoded payload(s), $r81N download+exec"
+
+    # v7.0 R82: DGA/NXDomain storm per process - sysmon_dns EID 22 carries the process
+    # attribution the dns_cache scan (R71) lacks. Failed lookups = empty QueryResults
+    # (structural proxy - EID 22 has no DNS status code); random-shape score on the first
+    # label. Gate: >= 15 random-shaped FAILED lookups from ONE process. Browsers generate
+    # endless junk NXDOMAINs legitimately -> info there. Medium = report-only lead.
+    $r82By = @{}
+    $r82Browser = '(?i)^(firefox|chrome|msedge|opera|brave|safari|iexplore)\.exe$'
+    foreach ($r82r in @(Import-CaseCsv 'sysmon_dns')) {
+        $r82n = "$($r82r.QueryName)".ToLower().Trim()
+        if (-not $r82n -or $r82n -notmatch '^[a-z0-9._-]{4,240}$' -or $r82n -match 'in-addr\.arpa$') { continue }
+        if ("$($r82r.QueryResults)" -match '\S') { continue }   # resolved fine - not a failure signal
+        $r82proc = ''
+        try { $r82proc = (Split-Path "$($r82r.Image)" -Leaf).ToLower() } catch { }
+        if (-not $r82proc) { $r82proc = 'unknown' }
+        $r82lbl = ($r82n -split '\.')[0]
+        $r82score = 0
+        if ($r82lbl.Length -ge 12) { $r82score++ }
+        if ($r82lbl -match '\d') { $r82score++ }
+        if ($r82lbl -match '[bcdfghjklmnpqrstvwxz]{4}') { $r82score++ }
+        if ($r82lbl -notmatch '[aeiou]') { $r82score++ }
+        if ($r82score -lt 3) { continue }
+        if (-not $r82By.ContainsKey($r82proc)) { $r82By[$r82proc] = New-Object System.Collections.Generic.List[string] }
+        $r82By[$r82proc].Add($r82n)
+    }
+    foreach ($r82k in @($r82By.Keys)) {
+        if ($r82By[$r82k].Count -lt 15) { continue }
+        $r82samp = (($r82By[$r82k] | Select-Object -First 3) -join ', ')
+        if ($r82k -match $r82Browser) {
+            & $find 'Browser NXDomain storm (random-shaped lookups)' 'info' $r82k "$($r82By[$r82k].Count) failed random-shaped lookups, e.g. $r82samp (browsers generate junk lookups - lead only)" 'T1568.002'
+        } else {
+            & $find 'DGA/NXDomain storm from one process' 'medium' $r82k "$($r82By[$r82k].Count) failed random-shaped lookups, e.g. $r82samp - algorithmically generated domain pattern" 'T1568.002'
+        }
+    }
+    & $trace 'R82' 'DGA/NXDomain storms' "sysmon_dns failed lookups -> $($r82By.Keys.Count) process(es) with random-shaped failures"
+
+    # v7.0 R83: DoH endpoint resolution - malware reaching for DNS-over-HTTPS to hide C2
+    # from local DNS logging. Well-known provider domains only (no IP churn); browsers
+    # using their built-in DoH (firefox/chrome/msedge) is NORMAL and stays silent.
+    $r83DoH = '^(?:(?:mozilla|chrome|security|family|pbr?)\.cloudflare-dns\.com|cloudflare-dns\.com|one\.one\.one\.one|dns\.google|dns\.quad9\.net|dns9\.quad9\.net|doh\.opendns\.com|dns\.adguard(-dns)?\.com|doh\.cleanbrowsing\.org|doh\.dns\.sb|doh\.mullvad\.net|use-application-dns\.net)$'
+    $r83By = @{}
+    foreach ($r83r in @(Import-CaseCsv 'sysmon_dns')) {
+        $r83n = "$($r83r.QueryName)".ToLower().Trim()
+        if (-not $r83n -or $r83n -notmatch $r83DoH) { continue }
+        $r83proc = ''
+        try { $r83proc = (Split-Path "$($r83r.Image)" -Leaf).ToLower() } catch { }
+        if (-not $r83proc) { $r83proc = 'unknown' }
+        if (-not $r83By.ContainsKey($r83proc)) { $r83By[$r83proc] = New-Object System.Collections.Generic.List[string] }
+        $r83By[$r83proc].Add($r83n)
+    }
+    foreach ($r83k in @($r83By.Keys)) {
+        if ($r83k -match $r82Browser) { continue }   # built-in browser DoH is normal
+        $r83eps = (($r83By[$r83k] | Sort-Object -Unique) | Select-Object -First 3) -join ', '
+        & $find 'Non-browser process resolving DoH endpoint' 'medium' $r83k "resolved DoH provider(s) $r83eps - possible attempt to hide DNS traffic from local logging" 'T1071.004'
+    }
+    & $trace 'R83' 'DoH endpoint resolution' "sysmon_dns -> $($r83By.Keys.Count) process(es) resolved known DoH providers"
 
     # v6.9 R72: vulnerable-driver blocklist tamper - the zero-write turns off Defender's
     # BYOVD protection (Sigma b8421346, high, unlikely FP). Registry evidence needs Sysmon
