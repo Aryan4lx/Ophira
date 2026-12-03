@@ -2630,6 +2630,7 @@ a{color:#7aa2f7;text-decoration:none}a:hover{color:#9ec1f0}.foot{margin-top:40px
             $stepX = if ($swShow.Count -gt 1) { ($cw1 - $cw0) / ($swShow.Count - 1) } else { 0 }
             $stepY = ($ch1 - $ch0) / 4
             $rankColor = @{ 4 = '#ff8789'; 3 = '#ff8789'; 2 = '#e0af68'; 1 = '#7ee2a8'; 0 = '#9ec1f0' }
+            $tlInv = [Globalization.CultureInfo]::InvariantCulture
             $grid = ''
             foreach ($r in 0..4) {
                 $gy = [int]($ch0 + $r * $stepY)
@@ -2653,7 +2654,8 @@ a{color:#7aa2f7;text-decoration:none}a:hover{color:#9ec1f0}.foot{margin-top:40px
                         $latestRank = $rankMap[$key].Rank
                         $px = $cw0 + $si * $stepX
                         $py = $ch0 + $latestRank * $stepY
-                        $pts.Add(("{0:0.0},{1:0.0}" -f $px, $py))
+                        # invariant culture: comma-decimal locales would break the SVG points list
+                        $pts.Add("$($px.ToString('0.0', $tlInv)),$($py.ToString('0.0', $tlInv))")
                     }
                 }
                 if ($latestRank -lt 0) { continue }
@@ -2662,7 +2664,7 @@ a{color:#7aa2f7;text-decoration:none}a:hover{color:#9ec1f0}.foot{margin-top:40px
                 if ($pts.Count -ge 2) {
                     $series += "<polyline points='$($pts.ToArray() -join ' ')' fill='none' stroke='$col' stroke-width='2' opacity='0.85'><title>$tip</title></polyline>"
                 } else {
-                    $p0 = if ($pts.Count -gt 0) { ($pts[0] -split ',') } else { @("$cw0", "$($ch0 + $latestRank * $stepY)") }
+                    $p0 = ($pts[0] -split ',')
                     $series += "<circle cx='$($p0[0])' cy='$($p0[1])' r='4' fill='$col'><title>$tip</title></circle>"
                 }
             }
@@ -6104,66 +6106,66 @@ public class OphiraDump {
             }
             # LSA Protection (credential theft / mimikatz resistance)
             $ppl = & $rp 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' 'RunAsPPL'
-            if ($ppl -eq '1') { Add-Posture 'LSA Protection (RunAsPPL)' 'GOOD' 'Credential guard for LSASS enabled' }
-            else { Add-Posture 'LSA Protection (RunAsPPL)' 'BAD' 'LSASS runs unprotected - credential dumping (mimikatz) is easier; set RunAsPPL=1' }
+            if ($ppl -eq '1') { Add-Posture -Check 'LSA Protection (RunAsPPL)' -Status 'GOOD' -Detail 'Credential guard for LSASS enabled' }
+            else { Add-Posture -Check 'LSA Protection (RunAsPPL)' -Status 'BAD' -Detail 'LSASS runs unprotected - credential dumping (mimikatz) is easier; set RunAsPPL=1' }
             # NTLM LAN Manager auth level
             $lm = & $rp 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' 'LmCompatibilityLevel'
-            if ($null -eq $lm) { Add-Posture 'NTLM compatibility level' 'WARN' 'Default level in place - verify NTLMv1 is rejected (level 5)' }
-            elseif ([int]$lm -ge 5) { Add-Posture 'NTLM compatibility level' 'GOOD' "Level $lm - NTLMv1 refused" }
-            else { Add-Posture 'NTLM compatibility level' 'BAD' "Level $lm - weak NTLMv1/LM responses allowed" }
+            if ($null -eq $lm) { Add-Posture -Check 'NTLM compatibility level' -Status 'WARN' -Detail 'Default level in place - verify NTLMv1 is rejected (level 5)' }
+            elseif ([int]$lm -ge 5) { Add-Posture -Check 'NTLM compatibility level' -Status 'GOOD' -Detail "Level $lm - NTLMv1 refused" }
+            else { Add-Posture -Check 'NTLM compatibility level' -Status 'BAD' -Detail "Level $lm - weak NTLMv1/LM responses allowed" }
             # SMBv1
             $smb1 = & $rp 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters' 'SMB1'
             $mrx = & $rp 'HKLM:\SYSTEM\CurrentControlSet\Services\MrxSmb10' 'Start'
-            if ($smb1 -eq '1' -or $mrx -eq '0') { Add-Posture 'SMBv1 protocol' 'BAD' 'SMBv1 enabled - EternalBlue/WannaCry-class exposure; disable it' }
-            else { Add-Posture 'SMBv1 protocol' 'GOOD' 'SMBv1 disabled/absent' }
+            if ($smb1 -eq '1' -or $mrx -eq '0') { Add-Posture -Check 'SMBv1 protocol' -Status 'BAD' -Detail 'SMBv1 enabled - EternalBlue/WannaCry-class exposure; disable it' }
+            else { Add-Posture -Check 'SMBv1 protocol' -Status 'GOOD' -Detail 'SMBv1 disabled/absent' }
             # RDP + NLA
             $rdp = & $rp 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' 'fDenyTSConnections'
             if ($rdp -eq '0') {
                 $nla = & $rp 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' 'UserAuthentication'
-                if ($nla -eq '0') { Add-Posture 'RDP' 'BAD' 'RDP enabled WITHOUT Network Level Authentication - brute-force friendly' }
-                else { Add-Posture 'RDP' 'WARN' "RDP enabled with NLA - verify firewall scope + account lockout" }
-            } else { Add-Posture 'RDP' 'GOOD' 'RDP disabled' }
+                if ($nla -eq '0') { Add-Posture -Check 'RDP' -Status 'BAD' -Detail 'RDP enabled WITHOUT Network Level Authentication - brute-force friendly' }
+                else { Add-Posture -Check 'RDP' -Status 'WARN' -Detail "RDP enabled with NLA - verify firewall scope + account lockout" }
+            } else { Add-Posture -Check 'RDP' -Status 'GOOD' -Detail 'RDP disabled' }
             # PowerShell script-block logging
             $sbl = & $rp 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging' 'EnableScriptBlockLogging'
-            if ($sbl -eq '1') { Add-Posture 'PowerShell script-block logging' 'GOOD' 'EID 4104 capture enabled' }
-            else { Add-Posture 'PowerShell script-block logging' 'BAD' 'Script-block logging off - PowerShell attacks leave little evidence; enable via GPO' }
+            if ($sbl -eq '1') { Add-Posture -Check 'PowerShell script-block logging' -Status 'GOOD' -Detail 'EID 4104 capture enabled' }
+            else { Add-Posture -Check 'PowerShell script-block logging' -Status 'BAD' -Detail 'Script-block logging off - PowerShell attacks leave little evidence; enable via GPO' }
             # UAC
             $lua = & $rp 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'EnableLUA'
             $cpb = & $rp 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'ConsentPromptBehaviorAdmin'
-            if ($lua -eq '0') { Add-Posture 'UAC' 'BAD' 'UAC disabled entirely' }
-            elseif ($cpb -eq '0') { Add-Posture 'UAC' 'WARN' 'UAC elevation without prompt (silent admin)' }
-            else { Add-Posture 'UAC' 'GOOD' 'UAC enabled with prompts' }
+            if ($lua -eq '0') { Add-Posture -Check 'UAC' -Status 'BAD' -Detail 'UAC disabled entirely' }
+            elseif ($cpb -eq '0') { Add-Posture -Check 'UAC' -Status 'WARN' -Detail 'UAC elevation without prompt (silent admin)' }
+            else { Add-Posture -Check 'UAC' -Status 'GOOD' -Detail 'UAC enabled with prompts' }
             # Defender posture
             try {
                 if (Get-Command Get-MpPreference -ErrorAction SilentlyContinue) {
                     $mp = Get-MpPreference -ErrorAction Stop
                     $exs = @(@($mp.ExclusionPath) + @($mp.ExclusionProcess) + @($mp.ExclusionExtension) | Where-Object { $_ })
-                    if (@($exs).Count -gt 0) { Add-Posture 'Defender exclusions' 'WARN' "$(@($exs).Count) exclusion(s) configured - attackers add these; review: $(@($exs | Select-Object -First 3) -join ', ')" }
-                    else { Add-Posture 'Defender exclusions' 'GOOD' 'No exclusions' }
-                    if ($mp.DisableRealtimeMonitoring) { Add-Posture 'Defender real-time protection' 'BAD' 'Real-time protection DISABLED' }
+                    if (@($exs).Count -gt 0) { Add-Posture -Check 'Defender exclusions' -Status 'WARN' -Detail "$(@($exs).Count) exclusion(s) configured - attackers add these; review: $(@($exs | Select-Object -First 3) -join ', ')" }
+                    else { Add-Posture -Check 'Defender exclusions' -Status 'GOOD' -Detail 'No exclusions' }
+                    if ($mp.DisableRealtimeMonitoring) { Add-Posture -Check 'Defender real-time protection' -Status 'BAD' -Detail 'Real-time protection DISABLED' }
                 }
             } catch { }
             $wd = Get-Service -Name WinDefend -ErrorAction SilentlyContinue
-            if ($wd -and $wd.StartType -eq 'Disabled') { Add-Posture 'Defender service' 'BAD' 'WinDefend service is Disabled' }
+            if ($wd -and $wd.StartType -eq 'Disabled') { Add-Posture -Check 'Defender service' -Status 'BAD' -Detail 'WinDefend service is Disabled' }
             # BitLocker (OS volume)
             try {
                 $bl = & manage-bde.exe -status C: 2>$null | Where-Object { $_ -match 'Protection Status' } | Select-Object -First 1
-                if ("$bl" -match 'On') { Add-Posture 'BitLocker (OS volume)' 'GOOD' 'Protection on' }
-                elseif ("$bl" -match 'Off') { Add-Posture 'BitLocker (OS volume)' 'WARN' 'Disk not encrypted - offline tampering/theft exposure' }
+                if ("$bl" -match 'On') { Add-Posture -Check 'BitLocker (OS volume)' -Status 'GOOD' -Detail 'Protection on' }
+                elseif ("$bl" -match 'Off') { Add-Posture -Check 'BitLocker (OS volume)' -Status 'WARN' -Detail 'Disk not encrypted - offline tampering/theft exposure' }
             } catch { }
             # audit policy coverage (no auditing = silent intrusion)
             try {
                 $ap = & auditpol.exe '/get' '/category:*' '/r' 2>$null | ConvertFrom-Csv
                 $badAudit = @($ap | Where-Object { $_.'Inclusion Setting' -match '^(No Auditing)$' })
                 if (@($ap).Count -gt 0) {
-                    if ($badAudit.Count -ge 6) { Add-Posture 'Audit policy' 'BAD' "$($badAudit.Count) of $($ap.Count) categories have NO auditing - intrusion leaves no trace" }
-                    elseif ($badAudit.Count -gt 0) { Add-Posture 'Audit policy' 'WARN' "$($badAudit.Count) categories without auditing: $((@($badAudit | Select-Object -First 4 | ForEach-Object { $_.'Subcategory' })) -join ', ')" }
-                    else { Add-Posture 'Audit policy' 'GOOD' 'All categories auditing' }
+                    if ($badAudit.Count -ge 6) { Add-Posture -Check 'Audit policy' -Status 'BAD' -Detail "$($badAudit.Count) of $($ap.Count) categories have NO auditing - intrusion leaves no trace" }
+                    elseif ($badAudit.Count -gt 0) { Add-Posture -Check 'Audit policy' -Status 'WARN' -Detail "$($badAudit.Count) categories without auditing: $((@($badAudit | Select-Object -First 4 | ForEach-Object { $_.'Subcategory' })) -join ', ')" }
+                    else { Add-Posture -Check 'Audit policy' -Status 'GOOD' -Detail 'All categories auditing' }
                 }
             } catch { }
             # WinRM trusted hosts
             $th = & $rp 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WSMAN' 'TrustedHosts'
-            if ("$th" -match '\*' -or "$th" -match '[^0-9a-fA-F:\.].*,.*') { Add-Posture 'WinRM TrustedHosts' 'WARN' "Broad trust list: $th" }
+            if ("$th" -match '\*' -or "$th" -match '[^0-9a-fA-F:\.].*,.*') { Add-Posture -Check 'WinRM TrustedHosts' -Status 'WARN' -Detail "Broad trust list: $th" }
             Save-Rows -Name 'posture' -Rows $rows.ToArray()
             $bad = @($rows.ToArray() | Where-Object { $_.Status -eq 'BAD' }).Count
             $warn = @($rows.ToArray() | Where-Object { $_.Status -eq 'WARN' }).Count
@@ -8162,7 +8164,7 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
                 $tlHi = $tb.Findings -gt 0
                 $tlFill = if ($tlHi) { 'var(--bad)' } else { 'var(--acc)' }
                 $tlTitle = "$($tb.Start.ToString('yyyy-MM-dd HH:mm')) - $($tb.Count) event(s)$(if ($tb.Findings -gt 0) { ", $($tb.Findings) hunt finding(s)" })"
-                [void]$tlSv.Append("<rect x='$($tlX = $tlI * ($tlBw + $tlGap); $tlX.ToString('0.0'))' y='$($tlY.ToString('0.0'))' width='$($tlBw.ToString('0.0'))' height='$($tlBh.ToString('0.0'))' fill='$tlFill'><title>$(ConvertTo-HtmlEsc $tlTitle)</title></rect>")
+                [void]$tlSv.Append("<rect x='$($tlX = $tlI * ($tlBw + $tlGap); $tlX.ToString('0.0', [Globalization.CultureInfo]::InvariantCulture))' y='$($tlY.ToString('0.0', [Globalization.CultureInfo]::InvariantCulture))' width='$($tlBw.ToString('0.0', [Globalization.CultureInfo]::InvariantCulture))' height='$($tlBh.ToString('0.0', [Globalization.CultureInfo]::InvariantCulture))' fill='$tlFill'><title>$(ConvertTo-HtmlEsc $tlTitle)</title></rect>")
             }
             $tlI++
         }
@@ -9086,7 +9088,7 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
     if ($attackChains.Count -gt 0) {
         $acGroups = @($attackChains | Group-Object ChainId | Sort-Object { ConvertTo-SafeInt "$($_.Group[0].Score)" 0 }, { $_.Count } -Descending)
         Add-CapNote $acGroups.Count 12 'attack_chains' 'Chain cards'
-        $null = $sb.AppendLine("<div class='meta'>Multiple flagged findings stitched into one entity timeline (account or host): seeds are hunt-rule hits, Sigma detections and t-corr candidates; steps join by account, logon-session ID, source IP, process name and USB serial, ordered credential -> logon -> execution -> network -> lateral -> persistence. <b>Score</b> 3 = high seed or 3+ distinct sources. Cap: 12 cards shown - full timeline: <span style='font-family:Consolas,monospace'>csv\$(Get-CaseCsvPath 'attack_chains')</span>.</div>")
+        $null = $sb.AppendLine("<div class='meta'>Multiple flagged findings stitched into one entity timeline (account or host): seeds are hunt-rule hits, Sigma detections and t-corr candidates; steps join by account, logon-session ID, source IP, process name and USB serial, ordered credential -> logon -> execution -> network -> lateral -> persistence. <b>Score</b> 3 = 3+ distinct sources AND 2+ distinct rules (one rule plus ambient telemetry never escalates). Cap: 12 cards shown - full timeline: <span style='font-family:Consolas,monospace'>csv\$(Get-CaseCsvPath 'attack_chains')</span>.</div>")
         foreach ($acg in ($acGroups | Select-Object -First 12)) {
             $acRows = @($acg.Group | Sort-Object { if ("$($_.Time)") { $_.Time } else { '9999' } }, { "$($_.Stage)" })
             $ac0 = $acRows[0]
@@ -12840,7 +12842,12 @@ function New-AttackChains {
         $rows = @($rows + @($ent.Seeds.ToArray() | Sort-Object @{e = { "$($_.Time)" } }))
         if ($rows.Count -lt 2) { continue }
         $srcN = @($rows | ForEach-Object { "$($_.Source)" } | Sort-Object -Unique).Count
-        $score = if ($ent.Hi -or $srcN -ge 3) { 3 } else { 2 }
+        # v7.0 review fix: Score 3 needs INDEPENDENT corroboration - >= 3 sources AND >= 2
+        # distinct seed rules. Ambient telemetry (proc-create/network/prefetch joins on any
+        # Sysmon host) fills srcN on healthy boxes, and a single rule - even a high - may not
+        # carry verdict weight on its own (same contract as the v2.44 hunt-signal gates).
+        $ruleN = @($rows | Where-Object { "$($_.Rule)" } | ForEach-Object { "$($_.Rule)" } | Sort-Object -Unique).Count
+        $score = if ($srcN -ge 3 -and $ruleN -ge 2) { 3 } else { 2 }
         $techPath = (@($ent.Tech.ToArray() | Sort-Object -Unique) -join ' -> ')
         $built += [pscustomobject]@{ Ent = $ent; Rows = $rows; Score = $score; SrcN = $srcN; TechPath = $techPath }
     }
@@ -14651,16 +14658,18 @@ function New-HuntFindings {
     # loopback are an impairment tell (also seen wholesale in cracked-software blocker
     # lists); a domain pinned to any OTHER address redirects it away from its real host
     # (bank phishing, AV-block-by-redirect). Defaults stay silent; the producer
-    # (New-HostsEntries) feeds this from raw\net\hosts.txt.
+    # (New-HostsEntries) feeds this from raw\net\hosts.txt. The unspecified-address
+    # family (::, 0:0:0:0:0:0:0:0) is a sinkhole shape, not a redirect - silent unless
+    # it pins a security domain (v7.0 review P3).
     $r86Rows = @(Import-CaseCsv 'hosts_entries')
     $r86N = 0
     foreach ($r86r in $r86Rows) {
         $r86h = "$($r86r.Host)".Trim().ToLower(); $r86ip = "$($r86r.Ip)".Trim()
         if (-not $r86h) { continue }
-        if ($r86h -match '(?i)(virustotal|malwarebytes|defender|windowsupdate|eset|kaspersky|symantec|norton|mcafee|sophos|avast|bitdefender|trend\s?micro|f-secure|drweb|comodo|crowdstrike|sentinelone|carbon\s?black|cylance|fireeye|mandiant|qualys|tenable)' -and $r86ip -match '^(127\.|0\.0\.0\.0$|::1$)') {
+        if ($r86h -match '(?i)(virustotal|malwarebytes|defender|windowsupdate|eset|kaspersky|symantec|norton|mcafee|sophos|avast|bitdefender|trend\s?micro|f-secure|drweb|comodo|crowdstrike|sentinelone|carbon\s?black|cylance|fireeye|mandiant|qualys|tenable)' -and $r86ip -match '^(127\.|0\.0\.0\.0$|::1$|::$|0:0:0:0:0:0:0:0$)') {
             $r86N++
             & $find 'Hosts file blocks security domains' 'high' $r86h "$r86h -> $r86ip (AV/telemetry blocker; cracked-software blocker lists do this wholesale - review the full file)" 'T1562.001'
-        } elseif ($r86ip -notmatch '^(127\.|0\.0\.0\.0$|::1$)') {
+        } elseif ($r86ip -notmatch '^(127\.|0\.0\.0\.0$|::1$|::$|0:0:0:0:0:0:0:0$)') {
             $r86N++
             & $find 'Hosts file redirects a domain' 'medium' $r86h "$r86h -> $r86ip (pinned away from its real address - phishing/dev/license pins; verify the target)" 'T1565.001'
         }
@@ -15280,10 +15289,13 @@ function Get-CompromiseVerdict {
     if (Get-Command Get-CaseAnnotations -ErrorAction SilentlyContinue) { $annotations = @(Get-CaseAnnotations) }
     $annFp = @{}
     $annOverride = $null
+    $annOverrideN = 0
     foreach ($a7 in $annotations) {
         if ("$($a7.action)" -match '(?i)^false[-_ ]?positive$|^fp$') { $annFp["$($a7.key)"] = $a7 }
-        elseif ("$($a7.action)" -match '(?i)^override$' -and "$($a7.rank)" -match '^[0-4]$') { $annOverride = $a7 }
+        elseif ("$($a7.action)" -match '(?i)^override$' -and "$($a7.rank)" -match '^[0-4]$') { $annOverride = $a7; $annOverrideN++ }
     }
+    # v7.0 review: multiple override rows resolve to the LAST one - say so instead of picking silently
+    if ($annOverrideN -gt 1) { Write-CaseLog "annotations.json: $($annOverrideN) override rows - using the last ('$($annOverride.key)' -> rank $($annOverride.rank))" 'Yellow' }
     if ($annFp.Count -gt 0) { $hunt = @($hunt | Where-Object { -not $annFp.ContainsKey((Get-FindingKey $_)) }) }
     $huntHi = @($hunt | Where-Object { "$($_.Severity)" -eq 'high' -and "$($_.Rule)" -match 'Renamed LOLBin|side-load|Downloaded then executed|LSASS access|LSASS dump|secretsdump|ntdsutil|RunAsPPL|LOLBin service binary|Hidden run-key valuename write|Test-signing enabled|Integrity checks disabled|Code integrity policy disabled|Hosts file blocks security domains|Office app spawned|proxy-execution|Admin-share|Defender (real-time|exclusion)|DCSync|Password spray|Web server spawned|Remote-access tunnel|ServiceDll tamper|authorized_keys|Svchost masquerade|Cross-process injection|C2-style named pipe|image tampering|Direct volume access|WMI event subscription|Sysmon configuration changed|Lookalike system binary|Misplaced system binary|Known-bad name pattern|vulnerable driver blocklist|ADIDNS wildcard|Internet-origin shortcut launching an interpreter' })   # v7.0: +ADIDNS wildcard (R77 resolution hijack); v6.8: +vulnerable driver blocklist (R72 BYOVD tamper); v6.5: +LOLBin service binary (R68); v6.4: +LSASS dump/secretsdump/ntdsutil/RunAsPPL (R64-R66 credential-dump family)
     # v2.64: EcsConfigs-only 5007 exclusion - Features\EcsConfigs is Defender's tamper-protected,
@@ -15328,7 +15340,8 @@ function Get-CompromiseVerdict {
     Add-Signal 'C2 DNS beaconing - highly regular domain queries' 3 $dnsHi (($dnsBeacons | Where-Object { "$($_.Severity)" -match '^high$' } | Select-Object -First 3 | ForEach-Object { "$($_.Process) -> $($_.Domain) every ~$($_.MedianIntervalSec)s" }) -join '; ')
     Add-Signal 'Known-malicious driver on disk (LOLDrivers)' 2 $lolMal (($lol | Where-Object { $_.Status -eq 'malicious' } | Select-Object -First 3 | ForEach-Object { "$($_.Name): $($_.Path)" }) -join '; ')
     # v7.0: attack chains - multiple flagged steps forming one entity timeline (floor 3 when
-    # the chain itself is scored 3 = high seed or >=3 sources; floor 2 for the rest)
+    # the chain scored 3 = >= 3 sources AND >= 2 distinct seed rules; floor 2 otherwise -
+    # one rule + ambient telemetry never escalates the verdict, v7.0 review fix)
     $chain3 = @($chains | Where-Object { "$($_.ChainId)" -and "$($_.Score)" -eq '3' })
     $chain2 = @($chains | Where-Object { "$($_.ChainId)" -and "$($_.Score)" -eq '2' })
     Add-Signal 'Correlated attack chain (multi-step entity timeline)' 3 $chain3.Count (($chain3 | Group-Object ChainId | Select-Object -First 3 | ForEach-Object { "$($_.Group[0].Entity): $($_.Count) step(s)" }) -join '; ')
@@ -15815,8 +15828,10 @@ function Get-CaseNarrative {
             foreach ($sm in (Get-AttackStageMap)) {
                 if (@($ruleNames | Where-Object { $_ -match $sm.Pat }).Count -gt 0) { $smFired += $sm.Stage } else { $smQuiet += $sm.Stage }
             }
-            if ($smFired.Count -gt 0) {
+            if ($smFired.Count -gt 0 -and $smQuiet.Count -gt 0) {
                 $L.Add("ATTACK CHAIN: detections touch $($smFired -join ', '). $($smQuiet.Count) other stage(s) - $($smQuiet -join ', ') - had no detections in this collection; an empty stage is no findings, not always verified clean.")
+            } elseif ($smFired.Count -gt 0) {
+                $L.Add("ATTACK CHAIN: detections touch every mapped stage ($($smFired.Count) of $($smFired.Count)) - unusually broad coverage; read the findings before trusting the volume.")
             } else {
                 $L.Add("ATTACK CHAIN: hunt rules covered all $($smQuiet.Count) mapped stages; none fired in this collection.")
             }
@@ -15909,7 +15924,8 @@ function New-MdSummary {
         $L.Add('| Severity | Rule | Entity | Evidence |')
         $L.Add('|---|---|---|---|')
         foreach ($f in @($hf | Select-Object -First 15)) {
-            $L.Add("| $($f.Severity) | $($f.Rule) | $($f.Entity) | $($f.Evidence) |")
+            # escape pipes - command lines in Evidence would break the md table row
+            $L.Add("| $($f.Severity) | $("$($f.Rule)" -replace '\|', '\|') | $("$($f.Entity)" -replace '\|', '\|') | $("$($f.Evidence)" -replace '\|', '\|') |")
         }
         if ($hf.Count -gt 15) { $L.Add(''); $L.Add("_+$($hf.Count - 15) more - full list in csv\\derived\\hunt_findings.csv_") }
         $L.Add('')

@@ -243,7 +243,11 @@ Check 'T2.3 SYSTEM/machine/DWM entities -> no chains' ((Invoke-Chains $cCsv).Cou
 $dh = @(Invoke-Chains $dCsv | Where-Object { "$($_.EntityKind)" -eq 'host' })
 Check 'T2.4a host chain for DESKTOP-EX01 (3 rows)' (@($dh | Where-Object { $_.Entity -eq 'DESKTOP-EX01' }).Count -ge 3)
 $dh1 = @($dh | Where-Object { $_.Entity -eq 'DESKTOP-EX01' })[0]
-if ($dh1) { Check 'T2.4b 3 distinct sources -> Score 3' ($dh1.Score -eq 3) } else { Check 'T2.4b 3 distinct sources -> Score 3' $false }
+if ($dh1) { Check 'T2.4b 3 sources but single seed rule -> Score 2 (ambient telemetry alone never escalates)' ($dh1.Score -eq 2) } else { Check 'T2.4b 3 sources but single seed rule -> Score 2' $false }
+$dHay2 = @($dHay + @([pscustomobject]@{ Timestamp = "$T 16:03:00"; Level = 'medium'; RuleTitle = 'Suspicious Service Installation B'; Computer = 'DESKTOP-EX01' }))
+$d2bCsv = @{ 'hayabusa_timeline' = $dHay2; 'security_proc_events' = $dProc; 'sysmon_network' = $dNet }
+$dh1b = @(Invoke-Chains $d2bCsv | Where-Object { "$($_.EntityKind)" -eq 'host' -and $_.Entity -eq 'DESKTOP-EX01' })[0]
+if ($dh1b) { Check 'T2.4d 3 sources + 2 distinct seed rules -> Score 3' ($dh1b.Score -eq 3) } else { Check 'T2.4d 3 sources + 2 distinct seed rules -> Score 3' $false }
 $dh2 = @(Invoke-Chains $d2Csv | Where-Object { "$($_.EntityKind)" -eq 'host' -and $_.Entity -eq 'DESKTOP-EX01' })[0]
 if ($dh2) { Check 'T2.4c 2 sources, no high -> Score 2' ($dh2.Score -eq 2) } else { Check 'T2.4c 2 sources, no high -> Score 2' $false }
 
