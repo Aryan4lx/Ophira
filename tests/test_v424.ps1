@@ -37,6 +37,7 @@ $script:caseCsv = @{
         [pscustomobject]@{ Folder = 'C:\Users\jsmith\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup'; File = 'update.exe'; Created = "$T 09:00:00"; SigStatus = 'NotSigned'; Signer = '' }
         [pscustomobject]@{ Folder = 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Startup'; File = 'OneDriveStub.exe'; Created = "$T 09:01:00"; SigStatus = 'Valid'; Signer = 'Microsoft Corporation' }
         [pscustomobject]@{ Folder = 'C:\Users\jsmith\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup'; File = 'notes.txt'; Created = "$T 09:02:00"; SigStatus = ''; Signer = '' }
+        [pscustomobject]@{ Folder = 'C:\Users\jsmith\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup'; File = 'GlazeWM.lnk'; Created = "$T 09:03:00"; SigStatus = ''; Signer = '' }
     )
     'sysmon_file_create' = @(
         [pscustomobject]@{ Time = "$T 10:00:00"; Image = 'C:\Windows\Temp\drop.exe'; TargetFilename = 'C:\Users\jsmith\Documents\README_RESTORE.txt'; CreationUtcTime = "$T 10:00:00" }
@@ -78,6 +79,7 @@ $script:failed = 0
 $r93 = @(Invoke-Hunt | Where-Object { $_.Rule -eq 'Unsigned executable in a startup folder' })
 Check "R93-1: unsigned startup executable fires medium" (($r93.Count -eq 1) -and ($r93[0].Severity -eq 'medium') -and ($r93[0].Entity -eq 'update.exe') -and ($r93[0].Attck -eq 'T1547.001'))
 Check "R93-2: signed updater and non-executable stay silent" (-not (@(Invoke-Hunt | Where-Object { $_.Entity -in @('OneDriveStub.exe', 'notes.txt') }).Count))
+Check "R93-3: unsigned .lnk stays silent (shortcuts are never signed - everything would fire)" (-not (@(Invoke-Hunt | Where-Object { $_.Entity -eq 'GlazeWM.lnk' }).Count))
 
 # ---------- R94: ransom notes ----------
 $h94 = @(Invoke-Hunt | Where-Object { $_.Rule -eq 'Ransom note mass-drop' })

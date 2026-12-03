@@ -113,12 +113,14 @@ Reset-Fixtures
 $script:caseCsv['mft_recent'] = @(
     [pscustomobject]@{ Drive = 'C:'; Entry = '100001'; Created = "$T 10:00:00"; CreatedFN = '2020-01-01 10:00:00'; Name = 'backdated.exe'; Path = 'C:\Users\jsmith\Downloads\backdated.exe' },
     [pscustomobject]@{ Drive = 'C:'; Entry = '100002'; Created = '2020-01-01 10:00:00'; CreatedFN = "$T 10:30:00"; Name = 'forwarded.dll'; Path = 'C:\Users\jsmith\AppData\Local\Temp\forwarded.dll' },
-    [pscustomobject]@{ Drive = 'C:'; Entry = '100003'; Created = "$T 10:00:00"; CreatedFN = "$T 10:00:05"; Name = 'normal.exe'; Path = 'C:\Users\jsmith\Downloads\normal.exe' }
+    [pscustomobject]@{ Drive = 'C:'; Entry = '100003'; Created = "$T 10:00:00"; CreatedFN = "$T 10:00:05"; Name = 'normal.exe'; Path = 'C:\Users\jsmith\Downloads\normal.exe' },
+    [pscustomobject]@{ Drive = 'C:'; Entry = '100004'; Created = '2024-04-01 10:00:00'; CreatedFN = "$T 10:00:00"; Name = 'Character Map.lnk'; Path = 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Administrative Tools\Character Map.lnk' }
 )
 $f = Invoke-Hunt
 $r92 = @($f | Where-Object { "$($_.Rule)" -match 'SI/FN creation gap' })
 Check 'R92-1 both skew directions fire, near-equal pair stays silent' ($r92.Count -eq 2 -and "$($r92[0].Severity)" -eq 'medium' -and "$($r92[0].Attck)" -match 'T1070\.006')
 Check 'R92-2 evidence carries both timestamps' ("$($r92[0].Evidence)" -match '2020-01-01' -and "$($r92[0].Evidence)" -match "$T")
+Check 'R92-3 OS-managed re-stamp shape stays silent (upgrade-copied Start Menu items)' ($r92.Count -eq 2 -and -not (@($r92 | Where-Object { "$($_.Entity)" -like '*.lnk' }).Count))
 
 # ---------- wiring pins ----------
 $iR87 = $src.IndexOf("trace 'R87'")

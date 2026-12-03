@@ -7979,6 +7979,17 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
         }
         # v2.78: the do-now block jumps straight to the Recommendations section (anchor exists)
         if ($donow[[int]$v.LevelRank]) { $null = $sb.AppendLine("<div class='donow'><b>Do now:</b> $(ConvertTo-HtmlEsc $donow[[int]$v.LevelRank]) <a href='#recommendations'>-&gt; full Recommendations</a></div>") }
+        # v7.0: triage strip - the ranked leads inline at the top, so the report opens with the
+        # handful of things that matter instead of burying them 8 sections down (full cards
+        # with upgrade/dismiss guidance and evidence chips live in the Leads section).
+        $leadTop = @($leads | Select-Object -First 5)
+        if ($leadTop.Count -gt 0) {
+            $null = $sb.AppendLine("<div class='donow' style='margin-top:8px'><b>Work these first</b> - top ranked leads (full cards: <a href='#leads'>Leads</a>)</div>")
+            foreach ($ld in $leadTop) {
+                $lc = if ("$($ld.Rank)" -eq 'crit') { 'crit' } else { 'med' }
+                $null = $sb.AppendLine("<div class='sig'><span class='$lc'>$(ConvertTo-HtmlEsc "$($ld.Rank)")</span> <a href='#leads' style='color:inherit'>$(ConvertTo-HtmlEsc "$($ld.Title)")</a>$(if ("$($ld.Ident)") { " - <span class='path'>$(ConvertTo-HtmlEsc "$($ld.Ident)")</span>" })</div>")
+            }
+        }
         # report-accuracy task 2: weight-0 signals carry no verdict weight - they leave the
         # contributing list and render in a separate 'Noted' group below it, so a [w0] row can
         # no longer read as evidence sitting between real [w1]+ rows. Both groups share one row
@@ -13838,7 +13849,7 @@ function New-HuntFindings {
     }
     $r37Emit = [Math]::Min(6, $r37Surv.Count)
     for ($i = 0; $i -lt $r37Emit; $i++) {
-        & $find 'ShimCache scrub survivor' 'medium' $r37Surv[$i] 'executed (ShimCache) but absent from all execution corroboration sources - possible cache scrubbing' 'T1070.006'
+        & $find 'ShimCache scrub survivor' 'info' $r37Surv[$i] 'executed (ShimCache) but absent from all execution corroboration sources - possible cache scrubbing (also explained by amcache/prefetch collection caps)' 'T1070.006'
     }
     & $trace 'R37' 'ShimCache scrub survivor' "corroboration amcache+prefetch_parsed+bam_lastexec+shimcache_exec(no-flag gate): $($r37Paths.Count) paths -> $($r37Surv.Count) survivors -> $r37Emit emitted"
 
@@ -14141,10 +14152,12 @@ function New-HuntFindings {
         }
         # runmru / typedpath: what the human typed
         $emb60 = [regex]::Match($r60E, '(?i)[a-z]:\\[^\s"]+\.(exe|bat|cmd|ps1|vbs|js|jar|scr)').Value
-        $probe60 = if ($emb60) { $emb60 } else { $r60E }
-        if ($probe60 -match '(?i)^[a-z]:\\' -and (Test-IsUserWritablePath $probe60)) {
+        # v7.0 FP calibration (real-case finding): only a typed path ENDING in an executable
+        # extension is staging - typed folder paths are everyday Explorer navigation and used
+        # to fire HIGH on the owner's own machine; they stay in the info context row instead.
+        if ($emb60 -and (Test-IsUserWritablePath $emb60)) {
             $r60Hi++
-            & $find 'Typed execution of user-writable binary (RunMRU/TypedPaths)' 'high' (Split-Path $probe60 -Leaf) "typed '$r60E' ($r60Kind) - direct hands-on-keyboard staging" 'T1204'
+            & $find 'Typed execution of user-writable binary (RunMRU/TypedPaths)' 'high' (Split-Path $emb60 -Leaf) "typed '$r60E' ($r60Kind) - direct hands-on-keyboard staging" 'T1204'
         } else {
             $r60Info++
             & $find 'Typed command (hands-on-keyboard context)' 'info' $r60Kind "'$r60E'" ''
@@ -14838,6 +14851,12 @@ function New-HuntFindings {
         if ($r92si -le [datetime]::MinValue -or $r92fn -le [datetime]::MinValue) { continue }
         $r92days = [Math]::Abs(($r92si - $r92fn).TotalDays)
         if ($r92days -lt 730) { continue }
+        # v7.0 FP calibration (real-case finding): OS-managed locations re-stamp $FN on
+        # feature updates - an in-place upgrade copies Start Menu items with today's $FN
+        # while $SI keeps the image date (870-day "skews" on stock Windows files). Only
+        # user-land executables carry timestomping weight.
+        if ("$($r92r.Path)" -match '(?i)\\Windows\\|\\Program Files\\|\\ProgramData\\Microsoft\\|\\WindowsApps') { continue }
+        if ("$($r92r.Name)" -notmatch '\.(exe|dll|scr|ps1|vbs|js|hta|bat|cmd|jar|sys|ocx|cpl)$') { continue }
         $r92N++
         & $find 'MFT attribute skew - SI/FN creation gap' 'medium' "$($r92r.Name)" "SI created $($r92si.ToString('yyyy-MM-dd', $r92inv)) vs FN created $($r92fn.ToString('yyyy-MM-dd', $r92inv)) ($([int]$r92days) days apart) - $($r92r.Path) (2+ year gap between MFT creation attributes; timestomping shape - corroborate with execution)" 'T1070.006'
     }
@@ -14855,7 +14874,9 @@ function New-HuntFindings {
     foreach ($r93 in @(Import-CaseCsv 'autoruns_startup_folders')) {
         $r93f = "$($r93.File)"
         if (-not $r93f) { continue }
-        if ($r93f -notmatch '(?i)\.(exe|dll|bat|cmd|ps1|vbs|js|jse|wsf|hta|scr|lnk)$') { continue }
+        # v7.0 FP calibration: .lnk dropped - shortcuts are never signed, so every legit
+        # startup shortcut (GlazeWM/Ollama class) fired unconditional mediums
+        if ($r93f -notmatch '(?i)\.(exe|dll|bat|cmd|ps1|vbs|js|jse|wsf|hta|scr)$') { continue }
         if ("$($r93.SigStatus)" -match '^Valid') { continue }
         $r93N++
         & $find 'Unsigned executable in a startup folder' 'medium' $r93f "$($r93.Folder)\$r93f (signature: $($r93.SigStatus)) - autostart persistence shape; vendor updaters there are usually signed - verify the signer before dismissing" 'T1547.001' -etime "$($r93.Created)"
@@ -15562,8 +15583,12 @@ function Get-CompromiseVerdict {
     # one rule + ambient telemetry never escalates the verdict, v7.0 review fix)
     $chain3 = @($chains | Where-Object { "$($_.ChainId)" -and "$($_.Score)" -eq '3' })
     $chain2 = @($chains | Where-Object { "$($_.ChainId)" -and "$($_.Score)" -eq '2' })
+    # v7.0 FP calibration (real-case finding): one or two score-2 chains is ambient activity
+    # on any busy host (70 score-2 chains on the reference workstation) - only 3+ distinct
+    # chains carry corroborating weight; the chains stay fully visible in the report.
+    $chain2N = if (@($chain2 | Group-Object ChainId).Count -ge 3) { $chain2.Count } else { 0 }
     Add-Signal 'Correlated attack chain (multi-step entity timeline)' 3 $chain3.Count (($chain3 | Group-Object ChainId | Select-Object -First 3 | ForEach-Object { "$($_.Group[0].Entity): $($_.Count) step(s)" }) -join '; ')
-    Add-Signal 'Correlated attack chain (multi-step entity timeline)' 2 $chain2.Count (($chain2 | Group-Object ChainId | Select-Object -First 3 | ForEach-Object { "$($_.Group[0].Entity): $($_.Count) step(s)" }) -join '; ')
+    Add-Signal 'Correlated attack chain (multi-step entity timeline)' 2 $chain2N (($chain2 | Group-Object ChainId | Select-Object -First 3 | ForEach-Object { "$($_.Group[0].Entity): $($_.Count) step(s)" }) -join '; ')
     Add-Signal 'Security posture gaps' 1 @($postureBad).Count (($postureBad | ForEach-Object { "$($_.Check): $($_.Detail)" }) -join '; ') # v2.64: was $_.Setting - that column never existed, the detail lost the check name
     Add-Signal 'Credential material exposure' 2 @($credMed).Count (($credMed | Select-Object -First 3 | ForEach-Object { "$($_.Item): $($_.Detail)" }) -join '; ')
     # v2.70: the name reports WHICH fired - "Hunt techniques (N fired)" where N is the count of

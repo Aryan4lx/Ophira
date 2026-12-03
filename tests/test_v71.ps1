@@ -279,12 +279,23 @@ if ($hasVerdict) {
         [pscustomobject]@{ ChainId = 'AC001'; Entity = 'jsmith'; EntityKind = 'account'; Stage = 'logon'; Time = "$T 10:05:00"; Source = 'security_auth_events'; Rule = ''; Message = ''; Technique = ''; Detail = 'd'; Score = 3; Sources = 6; StepCount = 10; TechniquePath = 'a -> b' }
         [pscustomobject]@{ ChainId = 'AC002'; Entity = 'bob'; EntityKind = 'account'; Stage = 'evidence'; Time = "$T 14:00:00"; Source = 'hunt_findings'; Rule = 'x'; Message = ''; Technique = ''; Detail = 'd'; Score = 2; Sources = 2; StepCount = 2; TechniquePath = 'a' }
         [pscustomobject]@{ ChainId = 'AC002'; Entity = 'bob'; EntityKind = 'account'; Stage = 'evidence'; Time = "$T 14:10:00"; Source = 'autoruns_runkeys'; Rule = 'x'; Message = ''; Technique = ''; Detail = 'd'; Score = 2; Sources = 2; StepCount = 2; TechniquePath = 'a' }
+        [pscustomobject]@{ ChainId = 'AC003'; Entity = 'carol'; EntityKind = 'account'; Stage = 'evidence'; Time = "$T 15:00:00"; Source = 'hunt_findings'; Rule = 'x'; Message = ''; Technique = ''; Detail = 'd'; Score = 2; Sources = 2; StepCount = 2; TechniquePath = 'a' }
+        [pscustomobject]@{ ChainId = 'AC003'; Entity = 'carol'; EntityKind = 'account'; Stage = 'logon'; Time = "$T 15:05:00"; Source = 'security_auth_events'; Rule = ''; Message = ''; Technique = ''; Detail = 'd'; Score = 2; Sources = 2; StepCount = 2; TechniquePath = 'a' }
+        [pscustomobject]@{ ChainId = 'AC004'; Entity = 'dave'; EntityKind = 'account'; Stage = 'evidence'; Time = "$T 16:00:00"; Source = 'hunt_findings'; Rule = 'x'; Message = ''; Technique = ''; Detail = 'd'; Score = 2; Sources = 2; StepCount = 2; TechniquePath = 'a' }
+        [pscustomobject]@{ ChainId = 'AC004'; Entity = 'dave'; EntityKind = 'account'; Stage = 'logon'; Time = "$T 16:05:00"; Source = 'security_auth_events'; Rule = ''; Message = ''; Technique = ''; Detail = 'd'; Score = 2; Sources = 2; StepCount = 2; TechniquePath = 'a' }
     ) }
     $v1 = Get-CompromiseVerdict
     $sig3 = @($v1.Signals | Where-Object { $_.Signal -like 'Correlated attack chain*' -and $_.Weight -eq 3 })
     Check 'T2.8a verdict: floor-3 chain -> weight 3 signal' ($sig3.Count -eq 1)
     $sig2 = @($v1.Signals | Where-Object { $_.Signal -like 'Correlated attack chain*' -and $_.Weight -eq 2 })
-    Check 'T2.8b verdict: floor-2-only chain -> weight 2 signal' ($sig2.Count -eq 1)
+    Check 'T2.8b verdict: 3 distinct score-2 chains -> weight 2 signal' ($sig2.Count -eq 1)
+    # v7.0 FP calibration: one/two score-2 chains is ambient on a busy host - stays silent
+    $script:caseCsv = @{ 'attack_chains' = @(
+        [pscustomobject]@{ ChainId = 'AC002'; Entity = 'bob'; EntityKind = 'account'; Stage = 'evidence'; Time = "$T 14:00:00"; Source = 'hunt_findings'; Rule = 'x'; Message = ''; Technique = ''; Detail = 'd'; Score = 2; Sources = 2; StepCount = 2; TechniquePath = 'a' }
+        [pscustomobject]@{ ChainId = 'AC002'; Entity = 'bob'; EntityKind = 'account'; Stage = 'evidence'; Time = "$T 14:10:00"; Source = 'autoruns_runkeys'; Rule = 'x'; Message = ''; Technique = ''; Detail = 'd'; Score = 2; Sources = 2; StepCount = 2; TechniquePath = 'a' }
+    ) }
+    $v1b = Get-CompromiseVerdict
+    Check 'T2.8b2 verdict: single score-2 chain stays silent (ambient, not corroborating)' (@($v1b.Signals | Where-Object { $_.Signal -like 'Correlated attack chain*' -and $_.Weight -eq 2 }).Count -eq 0)
     $script:caseCsv = @{}
     $v0 = Get-CompromiseVerdict
     Check 'T2.8c pre-v7 case (no chains) -> no chain signal, no crash' (@($v0.Signals | Where-Object { $_.Signal -like 'Correlated attack chain*' }).Count -eq 0)

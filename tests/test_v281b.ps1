@@ -118,8 +118,8 @@ $script:caseCsv = @{
 $script:saved = @()
 New-HuntFindings
 $rD = @(RuleRows 'ShimCache scrub survivor')
-Check "R37b: uncorroborated user-writable path -> exactly ONE medium finding" ($rD.Count -eq 1 -and $rD[0].Severity -eq 'medium')
-Check "R37b: entity = the path, detail verbatim, ATT&CK T1070.006" ("$($rD[0].Entity)" -eq 'C:\Users\Public\evil.exe' -and "$($rD[0].Evidence)" -eq 'executed (ShimCache) but absent from all execution corroboration sources - possible cache scrubbing' -and "$($rD[0].Attck)" -eq 'T1070.006')
+Check "R37b: uncorroborated user-writable path -> exactly ONE info finding (v7.0 FP calibration: caps explain absences)" ($rD.Count -eq 1 -and $rD[0].Severity -eq 'info')
+Check "R37b: entity = the path, detail verbatim, ATT&CK T1070.006" ("$($rD[0].Entity)" -eq 'C:\Users\Public\evil.exe' -and "$($rD[0].Evidence)" -eq 'executed (ShimCache) but absent from all execution corroboration sources - possible cache scrubbing (also explained by amcache/prefetch collection caps)' -and "$($rD[0].Attck)" -eq 'T1070.006')
 $huntLogText = Get-Content -LiteralPath $CaseLog -Raw
 Check "R37b: trace line paths -> survivors -> emitted (after cap)" ($huntLogText -match [regex]::Escape('R37 ShimCache scrub survivor: corroboration amcache+prefetch_parsed+bam_lastexec+shimcache_exec(no-flag gate): 1 paths -> 1 survivors -> 1 emitted'))
 
