@@ -7139,7 +7139,7 @@ function Get-AttackTacticMap {
         'T1505.003' = 'Persis'; 'T1543.003' = 'Persis'; 'T1546.003' = 'Persis'; 'T1547.001' = 'Persis'; 'T1547.009' = 'Persis'
         'T1548.002' = 'PrivEsc'; 'T1553.002' = 'DefEvade'; 'T1557' = 'CredAccess'
         'T1558' = 'CredAccess'; 'T1558.003' = 'CredAccess'; 'T1558.004' = 'CredAccess'
-        'T1562.001' = 'DefEvade'; 'T1562.002' = 'DefEvade'; 'T1562.004' = 'DefEvade'; 'T1490' = 'Impact'; 'T1486' = 'Impact'; 'T1564.004' = 'DefEvade'; 'T1565.001' = 'Impact'; 'T1566.001' = 'InitAccess'; 'T1572' = 'C2'; 'T1574.002' = 'DefEvade'; 'T1584.002' = 'ResDevDev'
+        'T1562.001' = 'DefEvade'; 'T1562.002' = 'DefEvade'; 'T1562.004' = 'DefEvade'; 'T1490' = 'Impact'; 'T1070.001' = 'DefEvade'; 'T1127' = 'DefEvade'; 'T1486' = 'Impact'; 'T1564.004' = 'DefEvade'; 'T1565.001' = 'Impact'; 'T1566.001' = 'InitAccess'; 'T1572' = 'C2'; 'T1574.002' = 'DefEvade'; 'T1584.002' = 'ResDevDev'
         'T1052' = 'Exfil'; 'T1560.001' = 'Collect'
     }
 }
@@ -7155,7 +7155,7 @@ function Get-AttackStageMap {
         [pscustomobject]@{ Stage = 'Execution';            Pat = 'Decoded PowerShell|LOLBin service|MUICache|USB|Typed|Off-hours|Mass binary|WMI-spawned shell|BITS|System process with wrong parent|Downloaded then executed' }
         [pscustomobject]@{ Stage = 'Persistence';          Pat = 'Run[ -]key|ADIDNS|Startup|Scheduled task|TaskCache|Service binary|Service install preceded|RDP ServiceDll|SSH authorized_keys|WMI (event subscription|temporary)' }
         [pscustomobject]@{ Stage = 'Privilege escalation'; Pat = 'UAC bypass|Vulnerable driver' }
-        [pscustomobject]@{ Stage = 'Defense evasion';      Pat = 'Defender|Renamed LOLBin|Misplaced|side-load|Test-signing|Integrity checks|Code integrity policy|Hosts file blocks|Timestomping|File creation time|Timestamp anomaly|Hidden|Sysmon configuration|Sysmon service|Process image tampering|Direct volume access|ShimCache|packing indicators|ADS on executable|Cross-process injection|Known-bad name pattern|Lookalike|Svchost masquerade|Audit policy|Audit category|Firewall|MFT attribute skew|Double-extension' }
+        [pscustomobject]@{ Stage = 'Defense evasion';      Pat = 'Defender|Renamed LOLBin|Misplaced|side-load|Test-signing|Integrity checks|Code integrity policy|Hosts file blocks|Timestomping|File creation time|Timestamp anomaly|Hidden|Sysmon configuration|Sysmon service|Process image tampering|Direct volume access|ShimCache|packing indicators|ADS on executable|Cross-process injection|Known-bad name pattern|Lookalike|Svchost masquerade|Audit policy|Audit category|Firewall|MFT attribute skew|Double-extension|log cleared|proxy-execution' }
         [pscustomobject]@{ Stage = 'Credential access';    Pat = 'LSASS|AS-REP|Kerberoasting|Password spray|DCSync|ntds\.dit|NTLM clear-text|Kerberos ticket' }
         [pscustomobject]@{ Stage = 'Discovery';            Pat = 'Discovery command storm|Account lifecycle|Recon tool burst' }
         [pscustomobject]@{ Stage = 'Lateral movement';     Pat = 'Admin-share|SPN sweep|PsExec|atexec|wmiexec|Remote privileged logon|Service installed minutes after a remote|WinRM|Kerberos ticket issued' }
@@ -7190,6 +7190,8 @@ function Get-RuleFpNotes {
         'Decoded PowerShell payload downloads and executes' = 'Vendor bootstrappers and installer one-liners use the same encoded-download shape - decode the payload and read it.'
         'Internet-origin shortcut launching an interpreter' = 'Developer launcher shortcuts (VS Code terminals, conda hooks) are often downloaded and legitimately launch interpreters.'
         'Ransom note mass-drop' = 'Some backup tools and software bundles drop readme/index files in several folders - check the creator process and whether it also touched shadow copies or the MFT.'
+        'Event log cleared via command line' = 'Maintenance scripts and log-rotation tools clear logs deliberately - match the command window against the change calendar and retention policy.'
+        'msbuild proxy-execution of user-writable project' = 'Developers build from writable checkouts daily - the lead is a project path under Temp/AppData or a project no one recognizes.'
         'Unsigned executable in a startup folder' = 'Portable apps and vendor updaters legitimately live in startup folders - the signature column decides; a NotSigned binary is the lead.'
         'RDP logon from public internet IP' = 'If RDP is brokered through a VPN/cloud gateway with public egress IPs, check the broker allowlist first.'
         'Shadow copy deletion or recovery inhibited' = 'Backup admins legitimately run vssadmin delete during storage maintenance - check the account, cadence and whether encryption activity follows.'
@@ -14920,6 +14922,34 @@ function New-HuntFindings {
         }
     }
     & $trace 'R97' 'Sysmon service stop-restart' "sysmon_events: $r97N stop->restart pair(s)"
+    # R98 (v7.0 batch C): event-log clearing via command line. The 1102/104 event path
+    # (New-LoggingGaps) stays the high floor; this cmdline arm attributes WHO ran the
+    # clear when the cleared log can no longer testify for itself. wevtutil query/
+    # enum-logs stays silent - only /cl (clear-log) fires.
+    $r98N = 0
+    foreach ($r98c in $tamperCmds) {
+        $r98cl = "$($r98c.Cmd)".ToLower()
+        if ($r98c.Leaf -notmatch '^(?:wevtutil|clear-eventlog)') { continue }
+        if ($r98cl -notmatch '(?:^|\s)/?cl\b|clear-log|clear-eventlog') { continue }
+        $r98N++
+        & $find 'Event log cleared via command line' 'medium' "$($r98c.Leaf)" "$($r98c.Cmd) (log clear via cmdline from $($r98c.Src) - the cleared log cannot testify for itself; expect a matching EID 1102/104 gap)" 'T1070.001' -etime "$($r98c.Time)"
+    }
+    & $trace 'R98' 'log clear cmdline' "tamper cmdline: $r98N clear command(s)"
+    # R99 (v7.0 batch C): msbuild proxy-execution of a user-writable project - the
+    # inline-task shape executes arbitrary code under a signed Microsoft binary
+    # (LOLBAS). Builds of projects under proper source/build trees are the norm and
+    # stay silent; only user-writable project paths fire.
+    $r99N = 0
+    foreach ($r99c in $tamperCmds) {
+        if ($r99c.Leaf -ne 'msbuild.exe') { continue }
+        $r99proj = ""
+        if ("$($r99c.Cmd)" -match '([A-Za-z]:\\[^\s",]+\.(?:csproj|vbproj|vcxproj|proj|xml))') { $r99proj = $Matches[1] }
+        if (-not $r99proj) { continue }
+        if (-not (Test-IsUserWritablePath $r99proj)) { continue }
+        $r99N++
+        & $find 'msbuild proxy-execution of user-writable project' 'medium' "$($r99c.Leaf)" "$($r99c.Cmd) - msbuild executing a project from a user-writable path ($r99proj) - inline-task proxy-execution shape; verify the project's origin and content" 'T1127' -etime "$($r99c.Time)"
+    }
+    & $trace 'R99' 'msbuild proxy-execution' "tamper cmdline: $r99N user-writable msbuild project(s)"
 
     # v6.9 R72: vulnerable-driver blocklist tamper - the zero-write turns off Defender's
     # BYOVD protection (Sigma b8421346, high, unlikely FP). Registry evidence needs Sysmon
