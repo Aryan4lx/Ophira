@@ -7139,7 +7139,7 @@ function Get-AttackTacticMap {
         'T1505.003' = 'Persis'; 'T1543.003' = 'Persis'; 'T1546.003' = 'Persis'; 'T1547.001' = 'Persis'; 'T1547.009' = 'Persis'
         'T1548.002' = 'PrivEsc'; 'T1553.002' = 'DefEvade'; 'T1557' = 'CredAccess'
         'T1558' = 'CredAccess'; 'T1558.003' = 'CredAccess'; 'T1558.004' = 'CredAccess'
-        'T1562.001' = 'DefEvade'; 'T1564.004' = 'DefEvade'; 'T1565.001' = 'Impact'; 'T1566.001' = 'InitAccess'; 'T1572' = 'C2'; 'T1574.002' = 'DefEvade'; 'T1584.002' = 'ResDevDev'
+        'T1562.001' = 'DefEvade'; 'T1562.002' = 'DefEvade'; 'T1562.004' = 'DefEvade'; 'T1490' = 'Impact'; 'T1564.004' = 'DefEvade'; 'T1565.001' = 'Impact'; 'T1566.001' = 'InitAccess'; 'T1572' = 'C2'; 'T1574.002' = 'DefEvade'; 'T1584.002' = 'ResDevDev'
         'T1052' = 'Exfil'
     }
 }
@@ -7155,13 +7155,13 @@ function Get-AttackStageMap {
         [pscustomobject]@{ Stage = 'Execution';            Pat = 'Decoded PowerShell|LOLBin service|MUICache|USB|Typed|Off-hours|Mass binary|WMI-spawned shell|BITS|System process with wrong parent|Downloaded then executed' }
         [pscustomobject]@{ Stage = 'Persistence';          Pat = 'Run[ -]key|ADIDNS|Startup|Scheduled task|TaskCache|Service binary|Service install preceded|RDP ServiceDll|SSH authorized_keys|WMI (event subscription|temporary)' }
         [pscustomobject]@{ Stage = 'Privilege escalation'; Pat = 'UAC bypass|Vulnerable driver' }
-        [pscustomobject]@{ Stage = 'Defense evasion';      Pat = 'Defender|Renamed LOLBin|Misplaced|side-load|Test-signing|Integrity checks|Code integrity policy|Hosts file blocks|Timestomping|File creation time|Timestamp anomaly|Hidden|Sysmon configuration|Process image tampering|Direct volume access|ShimCache|packing indicators|ADS on executable|Cross-process injection|Known-bad name pattern|Lookalike|Svchost masquerade' }
+        [pscustomobject]@{ Stage = 'Defense evasion';      Pat = 'Defender|Renamed LOLBin|Misplaced|side-load|Test-signing|Integrity checks|Code integrity policy|Hosts file blocks|Timestomping|File creation time|Timestamp anomaly|Hidden|Sysmon configuration|Process image tampering|Direct volume access|ShimCache|packing indicators|ADS on executable|Cross-process injection|Known-bad name pattern|Lookalike|Svchost masquerade|Audit policy|Audit category|Firewall|MFT attribute skew' }
         [pscustomobject]@{ Stage = 'Credential access';    Pat = 'LSASS|AS-REP|Kerberoasting|Password spray|DCSync|ntds\.dit|NTLM clear-text|Kerberos ticket' }
         [pscustomobject]@{ Stage = 'Discovery';            Pat = 'Discovery command storm|Account lifecycle|Recon tool burst' }
         [pscustomobject]@{ Stage = 'Lateral movement';     Pat = 'Admin-share|SPN sweep|PsExec|atexec|wmiexec|Remote privileged logon|Service installed minutes after a remote|WinRM|Kerberos ticket issued' }
         [pscustomobject]@{ Stage = 'Command and control';  Pat = 'C2-style|DNS tunneling|DGA|NXDomain|Known-bad pattern in DNS|Suspicious-TLD|DoH|Remote-access|Named pipe|Web traffic anomaly|Upload-dominant' }
         [pscustomobject]@{ Stage = 'Exfiltration';         Pat = 'USB device activity|Bulk egress|exfil|staging' }
-        [pscustomobject]@{ Stage = 'Impact';               Pat = 'Hosts file redirects|data destruction|ransom|wipe' }
+        [pscustomobject]@{ Stage = 'Impact';               Pat = 'Hosts file redirects|data destruction|ransom|wipe|shadow copy' }
     )
 }
 
@@ -7189,6 +7189,10 @@ function Get-RuleFpNotes {
         'Decoded PowerShell payload downloads and executes' = 'Vendor bootstrappers and installer one-liners use the same encoded-download shape - decode the payload and read it.'
         'Internet-origin shortcut launching an interpreter' = 'Developer launcher shortcuts (VS Code terminals, conda hooks) are often downloaded and legitimately launch interpreters.'
         'RDP logon from public internet IP' = 'If RDP is brokered through a VPN/cloud gateway with public egress IPs, check the broker allowlist first.'
+        'Shadow copy deletion or recovery inhibited' = 'Backup admins legitimately run vssadmin delete during storage maintenance - check the account, cadence and whether encryption activity follows.'
+        'Defender real-time kill switch via command line' = 'AV repair scripts and some installers stop the Defender service temporarily - look for what ran under that window.'
+        'Audit policy tamper via command line' = 'Hardening scripts occasionally reset audit policy during baseline changes - compare against the change calendar and the account.'
+        'Firewall rule or profile tamper' = 'Network change windows disable profiles deliberately - match the change ticket before treating it as attacker reachability prep.'
     }
 }
 
@@ -14733,6 +14737,107 @@ function New-HuntFindings {
     }
     & $trace 'R87' 'usb egress coincidence' "usb_devices x srum_usage: $r87Checked device(s) checked -> $r87N finding(s)"
 
+    # ---------- R88-R92 (v7.0 research round): tamper command-line surface ----------
+    # One pass over the collected command-line sources (4688, Sysmon EID1, PS 4104 scriptblocks)
+    # feeding four anti-forensics/impact families: shadow-copy deletion + recovery inhibition
+    # (T1490, ransomware prep), Defender kill-switch/exclusions (T1562.001), audit-policy tamper
+    # (T1562.002) and firewall disarm (T1562.004). Benign shapes (vssadmin list/enum, bcdedit
+    # /enum, installer firewall 'add rule') stay silent; auditpol /get is read-only.
+    $tamperCmds = New-Object System.Collections.Generic.List[object]
+    foreach ($tc1 in @(Import-CaseCsv 'security_proc_events')) {
+        $tcc = "$($tc1.CommandLine)"
+        if (-not $tcc) { continue }
+        $tamperCmds.Add([pscustomobject]@{ Leaf = (Split-Path "$($tc1.NewProcess)" -Leaf); Cmd = $tcc; Src = '4688' })
+    }
+    foreach ($tc2 in @(Import-CaseCsv 'sysmon_proc_create')) {
+        $tcc = "$($tc2.CommandLine)"
+        if (-not $tcc) { continue }
+        $tamperCmds.Add([pscustomobject]@{ Leaf = (Split-Path "$($tc2.Image)" -Leaf); Cmd = $tcc; Src = 'sysmon EID1' })
+    }
+    foreach ($tc3 in @(Import-CaseCsv 'powershell_events')) {
+        if ("$($tc3.Id)" -ne '4104') { continue }
+        $tcc = "$($tc3.Message)"
+        if (-not $tcc) { continue }
+        $tamperCmds.Add([pscustomobject]@{ Leaf = 'powershell'; Cmd = $tcc; Src = 'PS 4104' })
+    }
+    # R88: shadow copy deletion / recovery inhibition (T1490) - classic ransomware staging
+    $r88N = 0
+    foreach ($tc in $tamperCmds) {
+        $tcl = "$($tc.Cmd)".ToLower()
+        if ($tcl -match '(?i)vssadmin.*delete\s+shadows' -or $tcl -match '(?i)wmic\s+.*shadowcopy\s+delete' -or ($tcl -match '(?i)win32_shadowcopy' -and $tcl -match '(?i)remove-(ciminstance|wmiobject)')) {
+            $r88N++
+            & $find 'Shadow copy deletion or recovery inhibited' 'high' "$($tc.Leaf)" "$($tc.Cmd) (shadow-copy deletion - ransomware staging; check what ran next)" 'T1490'
+        } elseif ($tcl -match '(?i)bcdedit.*recoveryenabled\s+no|bcdedit.*bootstatuspolicy.*ignoreallfailures') {
+            $r88N++
+            & $find 'Shadow copy deletion or recovery inhibited' 'high' "$($tc.Leaf)" "$($tc.Cmd) (Windows recovery disabled - inhibits restore, same ransomware-prep family)" 'T1490'
+        } elseif ($tcl -match '(?i)vssadmin\s+resize\s+shadowstorage') {
+            $r88N++
+            & $find 'Shadow copy storage shrunk' 'medium' "$($tc.Leaf)" "$($tc.Cmd) (shadow storage capped down - limits how many restore points survive)" 'T1490'
+        }
+    }
+    & $trace 'R88' 'shadow copy tamper' "tamper command lines: $($tamperCmds.Count) scanned -> $($r88N) shadow-copy finding(s)"
+
+    # R89: Defender kill switch / exclusions from the command line (T1562.001). The registry
+    # leg is R66 (EID 13); this covers hosts whose only evidence is 4688/4104 command lines.
+    $r89N = 0
+    foreach ($tc in $tamperCmds) {
+        $tcl = "$($tc.Cmd)".ToLower()
+        if ($tcl -match '(?i)disablerealtimemonitoring|sc(\.exe)?\s+(config|stop|delete)\s+(windefend|sense|csagent|wdboot|wdfilter|wdnisservice)|net(\.exe)?\s+stop\s+(windefend|sense|csagent|wdboot|wdfilter|wdnisservice)|taskkill\s+.*msmpeng') {
+            $r89N++
+            & $find 'Defender real-time kill switch via command line' 'high' "$($tc.Leaf)" "$($tc.Cmd) (security engine disabled/stopped from the command line)" 'T1562.001'
+        } elseif ($tcl -match '(?i)(add|set)-mppreference\s+.*-exclusion') {
+            $r89N++
+            & $find 'Defender exclusion added via command line' 'medium' "$($tc.Leaf)" "$($tc.Cmd) (targeted path excluded from scanning)" 'T1562.001'
+        }
+    }
+    & $trace 'R89' 'Defender kill switch (cmdline)' "-> $($r89N) finding(s)"
+
+    # R90: audit policy tamper (T1562.002). /clear or /remove wipes the audit trail (high);
+    # targeted /set disabling a category is medium; /get is read-only and stays silent.
+    $r90N = 0
+    foreach ($tc in $tamperCmds) {
+        $tcl = "$($tc.Cmd)".ToLower()
+        if ($tcl -notmatch '(?i)auditpol') { continue }
+        if ($tcl -match '(?i)auditpol\s+/clear|auditpol\s+/remove') {
+            $r90N++
+            & $find 'Audit policy tamper via command line' 'high' "$($tc.Leaf)" "$($tc.Cmd) (audit policy wiped - intrusions leave no trace in the security log)" 'T1562.002'
+        } elseif ($tcl -match '(?i)auditpol\s+/set.*(/success:\s*disable|/failure:\s*disable|/disable)') {
+            $r90N++
+            & $find 'Audit category silenced via command line' 'medium' "$($tc.Leaf)" "$($tc.Cmd) (targeted audit category disabled)" 'T1562.002'
+        }
+    }
+    & $trace 'R90' 'audit policy tamper (cmdline)' "-> $($r90N) finding(s)"
+
+    # R91: firewall disarm (T1562.004). Rule deletion and profile state-off open inbound
+    # reachability; bare 'add rule' is the everyday installer shape and stays silent.
+    $r91N = 0
+    foreach ($tc in $tamperCmds) {
+        $tcl = "$($tc.Cmd)".ToLower()
+        if ($tcl -match '(?i)netsh\s+advfirewall\s+(firewall\s+delete\s+rule|set\s+\w*profiles?\s+state\s+off)') {
+            $r91N++
+            & $find 'Firewall rule or profile tamper' 'medium' "$($tc.Leaf)" "$($tc.Cmd) (firewall rule deleted or profiles disabled - inbound reachability opened)" 'T1562.004'
+        }
+    }
+    & $trace 'R91' 'firewall tamper (cmdline)' "-> $($r91N) finding(s)"
+
+    # R92: MFT $SI vs $FN creation skew (timestomping, T1070.006). $FILE_NAME stamps are
+    # OS-written and hard to fake with common tooling; a 2+ year gap between the two
+    # creation attributes on a collected executable is a backdate/forward-date tell. Works
+    # WITHOUT Sysmon (mft_recent comes from the MFT itself). Copies preserve $SI while $FN
+    # resets, so only extreme skews fire - corroborate with execution evidence.
+    $r92N = 0
+    $r92inv = [Globalization.CultureInfo]::InvariantCulture
+    foreach ($r92r in @(Import-CaseCsv 'mft_recent')) {
+        $r92si = Get-InvariantDate "$($r92r.Created)"
+        $r92fn = Get-InvariantDate "$($r92r.CreatedFN)"
+        if ($r92si -le [datetime]::MinValue -or $r92fn -le [datetime]::MinValue) { continue }
+        $r92days = [Math]::Abs(($r92si - $r92fn).TotalDays)
+        if ($r92days -lt 730) { continue }
+        $r92N++
+        & $find 'MFT attribute skew - SI/FN creation gap' 'medium' "$($r92r.Name)" "SI created $($r92si.ToString('yyyy-MM-dd', $r92inv)) vs FN created $($r92fn.ToString('yyyy-MM-dd', $r92inv)) ($([int]$r92days) days apart) - $($r92r.Path) (2+ year gap between MFT creation attributes; timestomping shape - corroborate with execution)" 'T1070.006'
+    }
+    & $trace 'R92' 'MFT SI/FN creation gap' "mft_recent -> $($r92N) finding(s)"
+
     # v6.9 R72: vulnerable-driver blocklist tamper - the zero-write turns off Defender's
     # BYOVD protection (Sigma b8421346, high, unlikely FP). Registry evidence needs Sysmon
     # EID 13; the command surface (reg add ... /d 0) covers hosts without Sysmon. Re-enable
@@ -15297,7 +15402,7 @@ function Get-CompromiseVerdict {
     # v7.0 review: multiple override rows resolve to the LAST one - say so instead of picking silently
     if ($annOverrideN -gt 1) { Write-CaseLog "annotations.json: $($annOverrideN) override rows - using the last ('$($annOverride.key)' -> rank $($annOverride.rank))" 'Yellow' }
     if ($annFp.Count -gt 0) { $hunt = @($hunt | Where-Object { -not $annFp.ContainsKey((Get-FindingKey $_)) }) }
-    $huntHi = @($hunt | Where-Object { "$($_.Severity)" -eq 'high' -and "$($_.Rule)" -match 'Renamed LOLBin|side-load|Downloaded then executed|LSASS access|LSASS dump|secretsdump|ntdsutil|RunAsPPL|LOLBin service binary|Hidden run-key valuename write|Test-signing enabled|Integrity checks disabled|Code integrity policy disabled|Hosts file blocks security domains|Office app spawned|proxy-execution|Admin-share|Defender (real-time|exclusion)|DCSync|Password spray|Web server spawned|Remote-access tunnel|ServiceDll tamper|authorized_keys|Svchost masquerade|Cross-process injection|C2-style named pipe|image tampering|Direct volume access|WMI event subscription|Sysmon configuration changed|Lookalike system binary|Misplaced system binary|Known-bad name pattern|vulnerable driver blocklist|ADIDNS wildcard|Internet-origin shortcut launching an interpreter' })   # v7.0: +ADIDNS wildcard (R77 resolution hijack); v6.8: +vulnerable driver blocklist (R72 BYOVD tamper); v6.5: +LOLBin service binary (R68); v6.4: +LSASS dump/secretsdump/ntdsutil/RunAsPPL (R64-R66 credential-dump family)
+    $huntHi = @($hunt | Where-Object { "$($_.Severity)" -eq 'high' -and "$($_.Rule)" -match 'Renamed LOLBin|side-load|Downloaded then executed|LSASS access|LSASS dump|secretsdump|ntdsutil|RunAsPPL|LOLBin service binary|Hidden run-key valuename write|Test-signing enabled|Integrity checks disabled|Code integrity policy disabled|Hosts file blocks security domains|Office app spawned|proxy-execution|Admin-share|Defender (real-time|exclusion)|DCSync|Password spray|Web server spawned|Remote-access tunnel|ServiceDll tamper|authorized_keys|Svchost masquerade|Cross-process injection|C2-style named pipe|image tampering|Direct volume access|WMI event subscription|Sysmon configuration changed|Lookalike system binary|Misplaced system binary|Known-bad name pattern|vulnerable driver blocklist|ADIDNS wildcard|Internet-origin shortcut launching an interpreter|Shadow copy deletion|Defender real-time kill switch|Audit policy tamper' })   # v7.0: +shadow-copy/recovery inhibit (R88 ransomware prep), +Defender kill switch (R89), +audit policy wipe (R90); earlier v7.0: +ADIDNS wildcard (R77), +vulnerable driver blocklist (R72 BYOVD), +LOLBin service binary (R68), +LSASS dump/secretsdump/ntdsutil/RunAsPPL (R64-R66)
     # v2.64: EcsConfigs-only 5007 exclusion - Features\EcsConfigs is Defender's tamper-protected,
     # platform-managed cloud-config key (rewritten on every engine sync), NOT a user-set exclusion.
     # A 'Defender exclusion configuration changed' finding that only touches EcsConfigs paths is

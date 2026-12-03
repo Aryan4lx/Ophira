@@ -94,11 +94,15 @@ $expectedHi = @(
     # v7.0 ADIDNS + MOTW highs (R77/R78; huntHi catch-all)
     'ADIDNS wildcard record present'
     'Internet-origin shortcut launching an interpreter'
+    # v7.0 research batch A highs (R88/R89/R90; huntHi catch-all)
+    'Shadow copy deletion or recovery inhibited'
+    'Defender real-time kill switch via command line'
+    'Audit policy tamper via command line'
 )
 Check "hunt rules: found $totalFinds &find call sites (extraction sane)" ($totalFinds -ge 40)
 $litHiUniq = @($litHi | Sort-Object -Unique)
 $dedicatedHi = @('Hidden scheduled task (TaskCache SD value stripped)', 'ntds.dit accessed (ESENT 325/326)', 'PsExec-family service install (EID 7045)', 'Impacket wmiexec execution signature', 'Impacket atexec execution signature', 'Typed execution of user-writable binary (RunMRU/TypedPaths)', 'Audit-CVE exploitation event (CveEventWrite)')
-Check "literal-high rules: 40 distinct (got $($litHiUniq.Count))" ($litHiUniq.Count -eq 40)
+Check "literal-high rules: 43 distinct (got $($litHiUniq.Count))" ($litHiUniq.Count -eq 43)
 $misses = @($expectedHi | Where-Object { $_ -notin $dedicatedHi -and $_ -notmatch $verdictRe })
 Check "dedicated verdict-door highs are wired as signals" ($src.Contains("Add-Signal 'Hidden scheduled task (TaskCache SD stripped)' 3") -and $src.Contains("Add-Signal 'ntds.dit accessed - non-backup pattern (ESENT 325/326)' 3") -and $src.Contains("Add-Signal 'PsExec-family service install (EID 7045)' 3") -and $src.Contains("Add-Signal 'Impacket/wmiexec execution signature (4688)' 3") -and $src.Contains("Add-Signal 'Hands-on-keyboard typed execution (RunMRU/TypedPaths)' 2") -and $src.Contains("Add-Signal 'Audit-CVE exploitation event (CveEventWrite)' 3"))
 Check "every literal-high rule name matches the verdict high-precision regex$(if ($misses.Count) { ' - misses: ' + ($misses -join '; ') })" ($misses.Count -eq 0)
