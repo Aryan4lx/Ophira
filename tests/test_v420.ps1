@@ -58,7 +58,7 @@ Check "T1: ATTACK CHAIN line present when findings exist" ($kc.Count -eq 1)
 if ($kc.Count -eq 1) {
     Check "T2: fired stages named (Persistence before Command and control)" ($kc[0] -match 'Persistence.*Command and control' -and $kc[0] -notmatch 'Command and control.*Persistence')
     Check "T3: honest empty-stage caveat wording" ($kc[0] -match 'no findings, not')
-    Check "T4: quiet stage counted (11 mapped - 3 fired = 8; 'Hidden' matches evasion too)" ($kc[0] -match '\b8 other stage')
+    Check "T4: quiet stage counted (12 mapped - 3 fired = 9; 'Hidden' matches evasion too)" ($kc[0] -match '\b9 other stage')
 }
 
 # T5: no hunt findings -> no ATTACK CHAIN line at all

@@ -18,7 +18,7 @@ New-Item -ItemType Directory -Path $fix -Force | Out-Null
 # ============================================================================
 # PART 1 - static wiring
 # ============================================================================
-Check "collect: EID id list includes 9/16/19/26" ($src -match [regex]::Escape('$ids = @(1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26)'))
+Check "collect: EID id list includes 9/16/19/26" ($src -match [regex]::Escape('$ids = @(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26)'))
 Check "collect: EID 25 parse saved as sysmon_proc_tamper" (($src -match [regex]::Escape("Save-Rows -Name 'sysmon_proc_tamper' -Rows")) -and ($src -match [regex]::Escape('-Id @(25)')))
 Check "collect: EID 9 parse saved as sysmon_raw_access" (($src -match [regex]::Escape("Save-Rows -Name 'sysmon_raw_access' -Rows")) -and ($src -match [regex]::Escape('-Id @(9)')))
 Check "collect: EID 19/20/21 parse saved as sysmon_wmi" (($src -match [regex]::Escape("Save-Rows -Name 'sysmon_wmi' -Rows")) -and ($src -match [regex]::Escape('-Id @(19, 20, 21)')))

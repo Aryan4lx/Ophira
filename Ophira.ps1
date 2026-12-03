@@ -4580,7 +4580,7 @@ $script:Modules = @(
         Run = {
             if (-not (Get-SysmonState)) { Write-CaseLog "    Sysmon not present - skipping" 'DarkGray'; return }
             $start = Get-LogStart
-            $ids = @(1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26)
+            $ids = @(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26)
             $ev = Get-FilteredEvents -LogName 'Microsoft-Windows-Sysmon/Operational' -Ids $ids -Start $start
             Save-Rows -Name 'sysmon_events' -Rows $ev
             $net = @()
@@ -7128,7 +7128,7 @@ function Get-AttackTacticMap {
     @{
         'T1003' = 'CredAccess'; 'T1003.001' = 'CredAccess'; 'T1003.002' = 'CredAccess'; 'T1003.003' = 'CredAccess'; 'T1003.006' = 'CredAccess'
         'T1006' = 'Disc'; 'T1021' = 'LatMov'; 'T1021.001' = 'LatMov'; 'T1021.002' = 'LatMov'; 'T1021.003' = 'LatMov'; 'T1021.006' = 'LatMov'; 'T1027.002' = 'DefEvade'; 'T1550.002' = 'LatMov'
-        'T1036' = 'DefEvade'; 'T1036.003' = 'DefEvade'; 'T1036.005' = 'DefEvade'
+        'T1036' = 'DefEvade'; 'T1036.003' = 'DefEvade'; 'T1036.005' = 'DefEvade'; 'T1036.007' = 'DefEvade'
         'T1041' = 'Exfil'; 'T1047' = 'Exec'; 'T1053.003' = 'Persis'; 'T1053.005' = 'Persis'
         'T1055' = 'DefEvade'; 'T1055.012' = 'DefEvade'; 'T1059' = 'Exec'; 'T1059.001' = 'Exec'; 'T1070.006' = 'DefEvade'
         'T1071' = 'C2'; 'T1071.004' = 'C2'; 'T1078' = 'DefEvade'; 'T1082' = 'Disc'; 'T1087' = 'Disc'; 'T1568.002' = 'C2'
@@ -7139,8 +7139,8 @@ function Get-AttackTacticMap {
         'T1505.003' = 'Persis'; 'T1543.003' = 'Persis'; 'T1546.003' = 'Persis'; 'T1547.001' = 'Persis'; 'T1547.009' = 'Persis'
         'T1548.002' = 'PrivEsc'; 'T1553.002' = 'DefEvade'; 'T1557' = 'CredAccess'
         'T1558' = 'CredAccess'; 'T1558.003' = 'CredAccess'; 'T1558.004' = 'CredAccess'
-        'T1562.001' = 'DefEvade'; 'T1562.002' = 'DefEvade'; 'T1562.004' = 'DefEvade'; 'T1490' = 'Impact'; 'T1564.004' = 'DefEvade'; 'T1565.001' = 'Impact'; 'T1566.001' = 'InitAccess'; 'T1572' = 'C2'; 'T1574.002' = 'DefEvade'; 'T1584.002' = 'ResDevDev'
-        'T1052' = 'Exfil'
+        'T1562.001' = 'DefEvade'; 'T1562.002' = 'DefEvade'; 'T1562.004' = 'DefEvade'; 'T1490' = 'Impact'; 'T1486' = 'Impact'; 'T1564.004' = 'DefEvade'; 'T1565.001' = 'Impact'; 'T1566.001' = 'InitAccess'; 'T1572' = 'C2'; 'T1574.002' = 'DefEvade'; 'T1584.002' = 'ResDevDev'
+        'T1052' = 'Exfil'; 'T1560.001' = 'Collect'
     }
 }
 
@@ -7155,13 +7155,14 @@ function Get-AttackStageMap {
         [pscustomobject]@{ Stage = 'Execution';            Pat = 'Decoded PowerShell|LOLBin service|MUICache|USB|Typed|Off-hours|Mass binary|WMI-spawned shell|BITS|System process with wrong parent|Downloaded then executed' }
         [pscustomobject]@{ Stage = 'Persistence';          Pat = 'Run[ -]key|ADIDNS|Startup|Scheduled task|TaskCache|Service binary|Service install preceded|RDP ServiceDll|SSH authorized_keys|WMI (event subscription|temporary)' }
         [pscustomobject]@{ Stage = 'Privilege escalation'; Pat = 'UAC bypass|Vulnerable driver' }
-        [pscustomobject]@{ Stage = 'Defense evasion';      Pat = 'Defender|Renamed LOLBin|Misplaced|side-load|Test-signing|Integrity checks|Code integrity policy|Hosts file blocks|Timestomping|File creation time|Timestamp anomaly|Hidden|Sysmon configuration|Process image tampering|Direct volume access|ShimCache|packing indicators|ADS on executable|Cross-process injection|Known-bad name pattern|Lookalike|Svchost masquerade|Audit policy|Audit category|Firewall|MFT attribute skew' }
+        [pscustomobject]@{ Stage = 'Defense evasion';      Pat = 'Defender|Renamed LOLBin|Misplaced|side-load|Test-signing|Integrity checks|Code integrity policy|Hosts file blocks|Timestomping|File creation time|Timestamp anomaly|Hidden|Sysmon configuration|Sysmon service|Process image tampering|Direct volume access|ShimCache|packing indicators|ADS on executable|Cross-process injection|Known-bad name pattern|Lookalike|Svchost masquerade|Audit policy|Audit category|Firewall|MFT attribute skew|Double-extension' }
         [pscustomobject]@{ Stage = 'Credential access';    Pat = 'LSASS|AS-REP|Kerberoasting|Password spray|DCSync|ntds\.dit|NTLM clear-text|Kerberos ticket' }
         [pscustomobject]@{ Stage = 'Discovery';            Pat = 'Discovery command storm|Account lifecycle|Recon tool burst' }
         [pscustomobject]@{ Stage = 'Lateral movement';     Pat = 'Admin-share|SPN sweep|PsExec|atexec|wmiexec|Remote privileged logon|Service installed minutes after a remote|WinRM|Kerberos ticket issued' }
+        [pscustomobject]@{ Stage = 'Collection';            Pat = 'Archive creation' }
         [pscustomobject]@{ Stage = 'Command and control';  Pat = 'C2-style|DNS tunneling|DGA|NXDomain|Known-bad pattern in DNS|Suspicious-TLD|DoH|Remote-access|Named pipe|Web traffic anomaly|Upload-dominant' }
         [pscustomobject]@{ Stage = 'Exfiltration';         Pat = 'USB device activity|Bulk egress|exfil|staging' }
-        [pscustomobject]@{ Stage = 'Impact';               Pat = 'Hosts file redirects|data destruction|ransom|wipe|shadow copy' }
+        [pscustomobject]@{ Stage = 'Impact';               Pat = 'Hosts file redirects|data destruction|ransom|Ransom note|wipe|shadow copy' }
     )
 }
 
@@ -7188,6 +7189,8 @@ function Get-RuleFpNotes {
         'Suspicious-TLD DNS query' = 'Dev/test environments and researchers hit odd TLDs; split-horizon .local/.test zones are common in enterprises.'
         'Decoded PowerShell payload downloads and executes' = 'Vendor bootstrappers and installer one-liners use the same encoded-download shape - decode the payload and read it.'
         'Internet-origin shortcut launching an interpreter' = 'Developer launcher shortcuts (VS Code terminals, conda hooks) are often downloaded and legitimately launch interpreters.'
+        'Ransom note mass-drop' = 'Some backup tools and software bundles drop readme/index files in several folders - check the creator process and whether it also touched shadow copies or the MFT.'
+        'Unsigned executable in a startup folder' = 'Portable apps and vendor updaters legitimately live in startup folders - the signature column decides; a NotSigned binary is the lead.'
         'RDP logon from public internet IP' = 'If RDP is brokered through a VPN/cloud gateway with public egress IPs, check the broker allowlist first.'
         'Shadow copy deletion or recovery inhibited' = 'Backup admins legitimately run vssadmin delete during storage maintenance - check the account, cadence and whether encryption activity follows.'
         'Defender real-time kill switch via command line' = 'AV repair scripts and some installers stop the Defender service temporarily - look for what ran under that window.'
@@ -14838,6 +14841,86 @@ function New-HuntFindings {
     }
     & $trace 'R92' 'MFT SI/FN creation gap' "mft_recent -> $($r92N) finding(s)"
 
+    # ---------- R93-R97 (v7.0 research batch B): persistence/impact/collection surface ----------
+    # R93 flags UNSIGNED executables sitting in startup folders (signed vendor updaters are
+    # the benign norm there - they stay silent). R94 detects ransom-note mass-drops (one
+    # note name in 5+ locations = encryption stage announcement, floor-3 family). R95
+    # catches double-extension droppers, R96 archive-staging bursts by one non-browser
+    # process (downloads are the browser's job - a burst of zips by cmd/powershell is
+    # collection), R97 pairs Sysmon service stop -> quick restart (tamper-and-restore
+    # attempts; a plain stop with no restart stays silent - shutdown is not tamper).
+    $r93N = 0
+    foreach ($r93 in @(Import-CaseCsv 'autoruns_startup_folders')) {
+        $r93f = "$($r93.File)"
+        if (-not $r93f) { continue }
+        if ($r93f -notmatch '(?i)\.(exe|dll|bat|cmd|ps1|vbs|js|jse|wsf|hta|scr|lnk)$') { continue }
+        if ("$($r93.SigStatus)" -match '^Valid') { continue }
+        $r93N++
+        & $find 'Unsigned executable in a startup folder' 'medium' $r93f "$($r93.Folder)\$r93f (signature: $($r93.SigStatus)) - autostart persistence shape; vendor updaters there are usually signed - verify the signer before dismissing" 'T1547.001' -etime "$($r93.Created)"
+    }
+    & $trace 'R93' 'startup folder autostart' "autoruns_startup_folders: $r93N unsigned executable(s)"
+    $r94Notes = @{}
+    foreach ($r94 in @(Import-CaseCsv 'sysmon_file_create')) {
+        $r94leaf = Split-Path "$($r94.TargetFilename)" -Leaf
+        if ($r94leaf -notmatch '^(read_?me|decrypt|how_to_recover|how_to_restore|restore_?files|recover|ransom|attention|warning|important|index|help_?recover).*\.(txt|html|htm)$') { continue }
+        $r94k = $r94leaf.ToLower()
+        if (-not $r94Notes.ContainsKey($r94k)) { $r94Notes[$r94k] = New-Object System.Collections.Generic.List[string] }
+        $r94Notes[$r94k].Add("$($r94.TargetFilename)")
+    }
+    $r94N = 0
+    foreach ($r94k in @($r94Notes.Keys)) {
+        if (@($r94Notes[$r94k]).Count -lt 5) { continue }
+        $r94N++
+        $r94Top = (@($r94Notes[$r94k]) | Select-Object -First 2) -join '; '
+        & $find 'Ransom note mass-drop' 'high' $r94k "'$r94k' dropped in $(@($r94Notes[$r94k]).Count) location(s) (e.g. $r94Top) - ransomware announcement stage; correlate with shadow-copy deletion and wide file modification" 'T1486'
+    }
+    & $trace 'R94' 'ransom note mass-drop' "sysmon_file_create: $r94N note name(s) dropped en masse"
+    $r95N = 0
+    foreach ($r95 in @(Import-CaseCsv 'sysmon_file_create')) {
+        $r95leaf = Split-Path "$($r95.TargetFilename)" -Leaf
+        if ($r95leaf -notmatch '\.(pdf|doc|docx|xls|xlsx|ppt|pptx|jpg|jpeg|png|txt|csv)\.(exe|scr|bat|cmd|js|vbs|jse|wsf|hta|ps1|lnk)$') { continue }
+        if ($r95N -ge 10) { break }
+        $r95N++
+        & $find 'Double-extension dropper file' 'medium' $r95leaf "$($r95.TargetFilename) (dropped by $(Split-Path "$($r95.Image)" -Leaf)) - masquerading extension pair; the real type runs when opened" 'T1036.007' -etime "$($r95.CreationUtcTime)"
+    }
+    & $trace 'R95' 'double-extension droppers' "sysmon_file_create: $r95N file(s)"
+    $r96By = @{}
+    foreach ($r96 in @(Import-CaseCsv 'sysmon_file_create')) {
+        $r96t = "$($r96.TargetFilename)"
+        $r96leaf = Split-Path $r96t -Leaf
+        if ($r96leaf -notmatch '(?i)\.(zip|7z|rar|tar|gz)$') { continue }
+        if ($r96t -match '(?i)\\windows\\') { continue }
+        $r96proc = (Split-Path "$($r96.Image)" -Leaf).ToLower()
+        if ($r96proc -match '^(firefox|chrome|msedge|opera|brave|iexplore)\.exe$') { continue }
+        if (-not $r96By.ContainsKey($r96proc)) { $r96By[$r96proc] = New-Object System.Collections.Generic.List[string] }
+        $r96By[$r96proc].Add($r96leaf)
+    }
+    $r96N = 0
+    foreach ($r96k in @($r96By.Keys)) {
+        if (@($r96By[$r96k]).Count -lt 3) { continue }
+        $r96N++
+        $r96Top = (@($r96By[$r96k]) | Select-Object -First 3) -join ', '
+        & $find 'Archive creation burst by one process' 'medium' $r96k "$(@($r96By[$r96k]).Count) archives created (e.g. $r96Top) - collection/staging shape; check SRUM egress and USB devices for what left next" 'T1560.001'
+    }
+    & $trace 'R96' 'archive staging' "sysmon_file_create: $r96N non-browser process(es) with archive bursts"
+    $r97Stop = [datetime]::MinValue
+    $r97N = 0
+    foreach ($r97 in @(Import-CaseCsv 'sysmon_events')) {
+        if ("$($r97.Id)" -ne '4') { continue }
+        $r97t = Get-InvariantDate "$($r97.TimeCreated)"
+        if ($r97t -eq [datetime]::MinValue) { continue }
+        if ("$($r97.Message)" -match '(?i)stop') {
+            if ($r97Stop -eq [datetime]::MinValue) { $r97Stop = $r97t }
+        } elseif ("$($r97.Message)" -match '(?i)start|running') {
+            if ($r97Stop -ne [datetime]::MinValue -and ($r97t - $r97Stop).TotalMinutes -le 15) {
+                $r97N++
+                & $find 'Sysmon service stopped and restarted' 'medium' 'Sysmon' "stopped $($r97Stop.ToString('yyyy-MM-dd HH:mm', $r92inv)), restarted $($r97t.ToString('HH:mm')) - tamper-and-restore attempt shape; check what ran in the gap (and EID 16 config changes around it)" 'T1562.001' -etime "$($r97.TimeCreated)"
+            }
+            $r97Stop = [datetime]::MinValue
+        }
+    }
+    & $trace 'R97' 'Sysmon service stop-restart' "sysmon_events: $r97N stop->restart pair(s)"
+
     # v6.9 R72: vulnerable-driver blocklist tamper - the zero-write turns off Defender's
     # BYOVD protection (Sigma b8421346, high, unlikely FP). Registry evidence needs Sysmon
     # EID 13; the command surface (reg add ... /d 0) covers hosts without Sysmon. Re-enable
@@ -15402,7 +15485,7 @@ function Get-CompromiseVerdict {
     # v7.0 review: multiple override rows resolve to the LAST one - say so instead of picking silently
     if ($annOverrideN -gt 1) { Write-CaseLog "annotations.json: $($annOverrideN) override rows - using the last ('$($annOverride.key)' -> rank $($annOverride.rank))" 'Yellow' }
     if ($annFp.Count -gt 0) { $hunt = @($hunt | Where-Object { -not $annFp.ContainsKey((Get-FindingKey $_)) }) }
-    $huntHi = @($hunt | Where-Object { "$($_.Severity)" -eq 'high' -and "$($_.Rule)" -match 'Renamed LOLBin|side-load|Downloaded then executed|LSASS access|LSASS dump|secretsdump|ntdsutil|RunAsPPL|LOLBin service binary|Hidden run-key valuename write|Test-signing enabled|Integrity checks disabled|Code integrity policy disabled|Hosts file blocks security domains|Office app spawned|proxy-execution|Admin-share|Defender (real-time|exclusion)|DCSync|Password spray|Web server spawned|Remote-access tunnel|ServiceDll tamper|authorized_keys|Svchost masquerade|Cross-process injection|C2-style named pipe|image tampering|Direct volume access|WMI event subscription|Sysmon configuration changed|Lookalike system binary|Misplaced system binary|Known-bad name pattern|vulnerable driver blocklist|ADIDNS wildcard|Internet-origin shortcut launching an interpreter|Shadow copy deletion|Defender real-time kill switch|Audit policy tamper' })   # v7.0: +shadow-copy/recovery inhibit (R88 ransomware prep), +Defender kill switch (R89), +audit policy wipe (R90); earlier v7.0: +ADIDNS wildcard (R77), +vulnerable driver blocklist (R72 BYOVD), +LOLBin service binary (R68), +LSASS dump/secretsdump/ntdsutil/RunAsPPL (R64-R66)
+    $huntHi = @($hunt | Where-Object { "$($_.Severity)" -eq 'high' -and "$($_.Rule)" -match 'Renamed LOLBin|side-load|Downloaded then executed|LSASS access|LSASS dump|secretsdump|ntdsutil|RunAsPPL|LOLBin service binary|Hidden run-key valuename write|Test-signing enabled|Integrity checks disabled|Code integrity policy disabled|Hosts file blocks security domains|Office app spawned|proxy-execution|Admin-share|Defender (real-time|exclusion)|DCSync|Password spray|Web server spawned|Remote-access tunnel|ServiceDll tamper|authorized_keys|Svchost masquerade|Cross-process injection|C2-style named pipe|image tampering|Direct volume access|WMI event subscription|Sysmon configuration changed|Lookalike system binary|Misplaced system binary|Known-bad name pattern|vulnerable driver blocklist|ADIDNS wildcard|Internet-origin shortcut launching an interpreter|Shadow copy deletion|Defender real-time kill switch|Audit policy tamper|Ransom note mass-drop' })   # v7.0: +ransom-note mass-drop (R94 floor-3); earlier v7.0: +shadow-copy/recovery inhibit (R88 ransomware prep), +Defender kill switch (R89), +audit policy wipe (R90); earlier v7.0: +ADIDNS wildcard (R77), +vulnerable driver blocklist (R72 BYOVD), +LOLBin service binary (R68), +LSASS dump/secretsdump/ntdsutil/RunAsPPL (R64-R66)
     # v2.64: EcsConfigs-only 5007 exclusion - Features\EcsConfigs is Defender's tamper-protected,
     # platform-managed cloud-config key (rewritten on every engine sync), NOT a user-set exclusion.
     # A 'Defender exclusion configuration changed' finding that only touches EcsConfigs paths is
