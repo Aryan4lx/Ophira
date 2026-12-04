@@ -16935,10 +16935,8 @@ function Show-RoleGate {
     while ($true) {
         Clear-Host
         Write-Host "================================================================" -ForegroundColor Cyan
-        Write-Host "   ___  ___  ___ _  _ ___ _____ _   ___ ___   " -ForegroundColor Cyan
-        Write-Host "  | _ \/ _ \| __| \| | _ \_   _/_\ | _ \ _ \ " -ForegroundColor Cyan
-        Write-Host "  |  _/ (_) | _|| .\` |  _/ | |/ _ \|   /  _/" -ForegroundColor Cyan
-        Write-Host "  |_|  \___/|___|_|\_|_|   |_/_/ \_\_|_\_|_\ " -ForegroundColor Cyan
+        Write-Host "   O P H I R A   v$ScriptVersion  -  single-script Windows triage toolkit" -ForegroundColor White
+        Write-Host "   READ-ONLY: collects evidence, never changes the system" -ForegroundColor DarkGray
         Write-Host "================================================================" -ForegroundColor Cyan
         Write-Host "  Ophira v$ScriptVersion  -  single-script Windows triage toolkit" -ForegroundColor White
         Write-Host "  READ-ONLY: collects evidence, never changes the system" -ForegroundColor DarkGray
@@ -20009,14 +20007,9 @@ $IsAdmin = Test-IsAdmin
 $Sysmon = Get-SysmonState
 if (-not $script:SimpleUI) { Clear-Host }
 Write-Host "================================================================" -ForegroundColor Cyan
-Write-Host "   ___  ___  ___ _  _ ___ _____ _   ___ ___   " -ForegroundColor Cyan
-Write-Host "  | _ \/ _ \| __| \| | _ \_   _/_\ | _ \ _ \ " -ForegroundColor Cyan
-Write-Host "  |  _/ (_) | _|| .\` |  _/ | |/ _ \|   /  _/" -ForegroundColor Cyan
-Write-Host "  |_|  \___/|___|_|\_|_|   |_/_/ \_\_|_\_|_\ " -ForegroundColor Cyan
-Write-Host "================================================================" -ForegroundColor Cyan
-Write-Host "  Ophira v$ScriptVersion  -  single-script Windows triage toolkit" -ForegroundColor White
-Write-Host "  READ-ONLY: collects evidence, never changes the system" -ForegroundColor DarkGray
-Write-Host "  Modes: -Mode Collect | Deploy | Analyze | Setup | Links" -ForegroundColor DarkGray
+Write-Host "   O P H I R A   v$ScriptVersion  -  single-script Windows triage toolkit" -ForegroundColor White
+Write-Host "   READ-ONLY: collects evidence, never changes the system" -ForegroundColor DarkGray
+Write-Host "   Modes: -Mode Collect | Deploy | Analyze | Setup | Links" -ForegroundColor DarkGray
 Write-Host "----------------------------------------------------------------" -ForegroundColor Cyan
 Write-Host "  Host      : $Computer"
 Write-Host "  OS User   : $env:USERNAME"
