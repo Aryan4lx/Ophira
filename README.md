@@ -27,7 +27,7 @@ Three ready-to-run kits ship with every release (`SHA256SUMS` carries the hash o
 Long file paths in the bundled rule packs exceed Windows' 260-char ZIP limit in some locations, so extract with `tar -xf` or 7-Zip - **not** Explorer's built-in extractor:
 
 ```
-tar -xf Ophira-v6.5-bundle.zip
+tar -xf Ophira-v7.0-bundle.zip
 ```
 
 `git clone` remains the reliable path for the full repo. A belt-and-braces `Get-ChildItem -Recurse | Unblock-File` on the extracted folder clears any mark-of-the-web the download carried (`RUN-OPHIRA.bat` unblocks the script itself regardless).
@@ -58,6 +58,9 @@ tar -xf Ophira-v6.5-bundle.zip
 
 # ANALYZE - merge any number of OPHIRA_*.zip into one fleet view (+ Sigma timeline):
 .\Ophira.ps1 -Mode Analyze -AnalyzePath .\collections
+
+# VERIFY - prove a case zip/folder is untouched (chain-of-custody):
+.\Ophira.ps1 -Mode Verify -VerifyPath .\OPHIRA_HOST_20260926_120000.zip
 
 # SETUP / LINKS / UPDATERULES / TUNE / PARSE:
 .\Ophira.ps1 -Mode Setup -SetupTools hayabusa,AmcacheParser,RBCmd,loldrivers
@@ -223,7 +226,7 @@ Every report claim is backed by a CSV, a producer function and a line in the cas
 |---|---|---|---|
 | Verdict rank + signals | `verdict.json` (`Signals[]`) | `Get-CompromiseVerdict` | `verdict signal: <name> (floor W x N)` |
 | Coverage % | `verdict.json` (`Coverage[]`) | `Get-CompromiseVerdict` | `verdict coverage miss: <source> (weight W)` |
-| Hunt findings (R1-R38) | `csv\hunt_findings.csv` | `New-HuntFindings` | `R13 discovery command storm: 2 accounts x 22 cmds -> 1 finding` (per-rule in/out counts; skipped rules log their gate) |
+| Hunt findings (R1-R99) | `csv\hunt_findings.csv` | `New-HuntFindings` | `R13 discovery command storm: 2 accounts x 22 cmds -> 1 finding` (per-rule in/out counts; skipped rules log their gate) |
 | Sigma detections | `csv\hayabusa_timeline.csv` + `csv\sigma_rules\index.csv` | `New-SigmaRuleLogs` | `sigma rule logs: N rule(s)` |
 | Process verdicts | `csv\flash_process_scored.csv` | flash scoring (module 1.2) | `saved N rows -> csv\volatile\...` |
 | Leads | `csv\derived\leads.csv` | `Get-TriageLeads` | `[regen] triage leads ... Get-TriageLeads -> N lead(s)` |
@@ -245,6 +248,7 @@ Run Ophira again on the same box days later: it auto-finds the previous case, co
 - **Verdict honesty on clean systems** (v2.41) - Defender-channel sigma rows no longer double-count with the dedicated Defender signal (one old AV alert used to declare LIKELY COMPROMISED); sigma-critical only reaches floor 3 as a multi-rule storm (>=3 events from >=2 rules), single-rule crit pairs demote to SUSPICIOUS; the confirmed clean-host noisy rules (`Suspicious Service Path`/`Name`, `Antivirus - Relevant File Paths Alerts Signature`) ship demoted to informational in the bundled hayabusa tuning. Real incidents still trip the storm gate - verified against synthetic cobaltstrike+mimikatz timelines
 - **Amcache SHA1 Ã- IOC** - historical execution matched against your IOC list = near-certain TP with a timestamp
 - **report.html** - **compromise assessment report v2**: verdict banner with confidence bar + contributing signals + "what would change this verdict" caveats, evidence coverage table, **MITRE ATT&CK grid** (tactic chips + technique table from hayabusa tags, with cannot-rule-out telemetry notes), findings grouped by tactic, defanged copy-ready IOC list, YARA findings, logon/account analysis, **recovered attacker commands** (decoded base64/obfuscated PowerShell), persistence inventory, **file-system evidence section** (USN mass-modification windows + ransomware extensions, most-run prefetch, MFT user-path executables), **C2 beaconing candidates (connections + DNS)**, **driver check (LOLDrivers)**, **host snapshot** (AV state + detections, stored credentials, outbound RDP, BITS, malfind, browser IOCs, **security posture audit**), recommendations incl. **hardening actions from BAD posture findings**, **evidence index** (every CSV with row counts + what to look for - the map into all collected artifacts), VT deep links
+- **v7.0 reading aids** - the verdict banner is followed by a **"Work these first"** triage strip (top 5 ranked leads, each linked to its section); findings stitch into **attack-chain cards** (credential -> logon -> execution -> network -> lateral -> persistence); a **kill-chain posture matrix** shows which stages fired vs checked-but-empty; a **payload arrival & execution** section ties browser downloads -> URLs -> searches -> MOTW origin -> executed binaries (plus PE header inspection and decoded PowerShell); an **FP notes appendix** gives benign-shape context per fired rule. Analysts silence real false positives via `annotations.json` (FP suppression or a verdict override - the tool stays read-only, the annotation drives)
 - **Raw evidence** - every flag is backed by raw CSV/evtx/hive so any verdict can be verified
 
 ## Analyze mode
@@ -252,6 +256,8 @@ Run Ophira again on the same box days later: it auto-finds the previous case, co
 Merges N case zips â†' `fleet_report.csv` + **`fleet_report.html`** (**per-host verdicts inherited from each case's `verdict.json`**: verdict chips, worst-first host matrix, ATTENTION FIRST list, **fleet ATT&CK roll-up** with `attack_layer_fleet.json`) + **`fleet_hosts.csv`** (host/verdict/confidence for SIEM), high-priority findings, cross-host indicator + hash dedup, top fleet Sigma detections, **baselining proposals** + one merged hayabusa timeline (**deduped via `sort-csv`** - overlapping/backup evtx no longer double-count). Accepts legacy `IRCASE_*` packages too (shown as "no verdict").
 
 **Fleet baselining:** publishers present on â‰¥60% of hosts with zero HIGH verdicts are written to `proposed_trusted.txt` - review once, merge into `tools\trusted.txt`, and your false-positive rate drops with every host you scan.
+
+**Fleet-over-time:** every Analyze run diffs against the previous fleet outputs - roster changes, verdict escalations/de-escalations, new shared indicators and campaign growth land in `fleet_trend.csv` + a report section, and per-host verdicts accumulate into `fleet_history.csv` (drift table + SVG verdict-rank chart, last 8 sweeps). Campaign clustering answers "which hosts are ONE intrusion" using accounts, source IPs, USB serials, shared hashes/indicators and time spans.
 
 ## Companion tools
 
@@ -285,7 +291,7 @@ chainsaw hunt raw\evtx -s sigma/ --mapping mappings/sigma-event-logs-all.yml
 
 ## Sysmon telemetry (what Ophira parses, zero endpoint changes)
 
-Ophira never installs, configures, or touches anything on the endpoint. If the host already runs Sysmon, module 4.3 parses whatever telemetry the endpoint's own config produces and the structured parsers consume these event IDs when present: process creations with hashes (1), file-creation-time changes (2), network connections (3), image loads (7), remote-thread creation (8 - the cross-process injection signal, R28), raw volume reads (9 - direct volume access, R31), ProcessAccess (10 - the LSASS-dump signal), registry events (13), Sysmon config changes (16 - anti-forensics tell, R33), WMI filter/consumer/binding registrations (19/20/21 - permanent subscription persistence, R32), named pipes created/connected (17/18 - C2 pipe channels, R29), DNS queries (22), file creates/deletes (11/23/26 - per-instance drops/cleanup in the Focus dossier), and process tampering (25 - hollowing detected by Sysmon itself, R30). Stock Sysmon defaults and broad community configs capture all of these; narrow configs simply produce fewer joins - and on hosts with no Sysmon at all, the conclusion stands on the execution-artifact spine (prefetch, amcache, BAM/DAM, shimcache, 4688, USN/$MFT, Defender history) with per-instance execution joins in the Focus dossier.
+Ophira never installs, configures, or touches anything on the endpoint. If the host already runs Sysmon, module 4.3 parses whatever telemetry the endpoint's own config produces and the structured parsers consume these event IDs when present: process creations with hashes (1), file-creation-time changes (2), network connections (3), image loads (7), remote-thread creation (8 - the cross-process injection signal, R28), raw volume reads (9 - direct volume access, R31), ProcessAccess (10 - the LSASS-dump signal), registry events (13), Sysmon config changes (16 - anti-forensics tell, R33), service state changes (4 - the stop->restart tamper tell, R97), WMI filter/consumer/binding registrations (19/20/21 - permanent subscription persistence, R32), named pipes created/connected (17/18 - C2 pipe channels, R29), DNS queries (22), file creates/deletes (11/23/26 - per-instance drops/cleanup in the Focus dossier), and process tampering (25 - hollowing detected by Sysmon itself, R30). Stock Sysmon defaults and broad community configs capture all of these; narrow configs simply produce fewer joins - and on hosts with no Sysmon at all, the conclusion stands on the execution-artifact spine (prefetch, amcache, BAM/DAM, shimcache, 4688, USN/$MFT, Defender history) with per-instance execution joins in the Focus dossier.
 
 When a case shows Sysmon running but the expected telemetry is absent, the report's hunt section flags the config gap and names exactly which event classes the endpoint's config is not capturing and which rules run blind as a result - it is an observation for the Sysmon owner, never an action Ophira takes.
 
@@ -347,7 +353,7 @@ Ophira is a read-only single script (no resident agent, no driver), so Velocirap
 
 | Bucket | Share of VR's ~98 Windows artifacts | Examples |
 |---|---|---|
-| Full equivalent | ~45 | Amcache, Prefetch, USN, SRUM, ShellBags, LNK, JumpLists, RecycleBin, Timeline, DNS cache, hosts, services, tasks, WMI, certs, logon/process events, memory acquisition, hunt detections (R1-R3) |
+| Full equivalent | ~45 | Amcache, Prefetch, USN, SRUM, ShellBags, LNK, JumpLists, RecycleBin, Timeline, DNS cache, hosts, services, tasks, WMI, certs, logon/process events, memory acquisition, hunt detections (R1-R99) |
 | Partial | ~12 | SAM (hive saved, hashes not extracted), Signers, SVCHost anomalies, VAD (â†' minidumps), FilenameSearch |
 | Live-only (VR's agent/driver moat) | ~10 | Handles, live DLL/Thread enumeration, Mutants, Impersonation, VBScript-in-proc, UEFI |
 | Niche/campaign-specific | ~12 | Notepad tabs, RDP bitmap cache, PST search, BulkExtractor, campaign one-offs |
