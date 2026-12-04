@@ -16937,9 +16937,6 @@ function Show-RoleGate {
         Write-Host "================================================================" -ForegroundColor Cyan
         Write-Host "   O P H I R A   v$ScriptVersion  -  single-script Windows triage toolkit" -ForegroundColor White
         Write-Host "   READ-ONLY: collects evidence, never changes the system" -ForegroundColor DarkGray
-        Write-Host "================================================================" -ForegroundColor Cyan
-        Write-Host "  Ophira v$ScriptVersion  -  single-script Windows triage toolkit" -ForegroundColor White
-        Write-Host "  READ-ONLY: collects evidence, never changes the system" -ForegroundColor DarkGray
         Write-Host "----------------------------------------------------------------" -ForegroundColor Cyan
         Write-Host ""
         Write-Host "  What do you want to do?" -ForegroundColor White
