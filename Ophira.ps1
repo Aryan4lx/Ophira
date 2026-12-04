@@ -3447,8 +3447,11 @@ function New-PsDecode {
     # FromBase64String shapes, gzip-compressed variants included. Plain scriptblocks never
     # reach the CSV; decoding alone is evidence, not a verdict.
     $out = New-Object System.Collections.Generic.List[object]
+    $psSelfTest = $null
+    if (Get-Command Test-PsEventSelfNoise -ErrorAction SilentlyContinue) { $psSelfTest = ${function:Test-PsEventSelfNoise} }
     foreach ($e in @(Import-CaseCsv 'powershell_events')) {
         if ("$($e.Id)" -ne '4104') { continue }
+        if ($psSelfTest -and (& $psSelfTest $e)) { continue }
         $msg = "$($e.Message)"
         if ($msg -notmatch '(?i)(-enc|encodedcommand|frombase64)') { continue }
         $b64 = ''; $mk = ''
@@ -3626,7 +3629,7 @@ $script:SharedFunctions = @(
     'Save-Rows', 'Out-RawText', 'Invoke-ExeCapture', 'Invoke-NativeTool', 'Get-WmiOrCim', 'Convert-WmiDate', 'Get-InvariantDate',
     'Test-IsPublicIp', 'Test-IsUserWritablePath', 'Get-SignatureInfo', 'Get-SysmonState',
     'Get-UserProfileList', 'Get-UserAssistRows', 'Get-UserMruRows', 'ConvertTo-Rot13', 'Get-FilteredEvents', 'Export-Evtx',
-    'Import-CaseCsv', 'Invoke-BrowserIocXref', 'Get-EventDataRows', 'Get-IisW3cRows', 'Get-StartupInfoRows', 'Get-WerReportRows', 'Test-SigmaSelfNoise', 'Remove-SigmaDuplicateEvents', 'Get-IpCloudClass', 'Get-LocalAdminMembers',
+    'Import-CaseCsv', 'Invoke-BrowserIocXref', 'Get-EventDataRows', 'Get-IisW3cRows', 'Get-StartupInfoRows', 'Get-WerReportRows', 'Test-SigmaSelfNoise', 'Test-PsEventSelfNoise', 'Remove-SigmaDuplicateEvents', 'Get-IpCloudClass', 'Get-LocalAdminMembers',
     'Find-AdsOnPe', 'Test-WebshellContent', 'Test-IsAdmin', 'Out-Flash', 'Get-DotNetRelease', 'Get-LevenshteinDistance',
     'Get-RegKeyLastWrite', 'Get-RadarRows', 'Get-AppSwitchedRows', 'Get-EsentNtdsRows', 'Get-TaskDeletionRows', 'Test-SigmaRoutineNoise'
 )
@@ -4573,6 +4576,14 @@ $script:Modules = @(
         Run = {
             $start = Get-LogStart
             $ev = Get-FilteredEvents -LogName 'Microsoft-Windows-PowerShell/Operational' -Ids @(4103, 4104, 400, 600) -Start $start -MaxMsg 2000
+            # v7.0: exclude our own compile scriptblocks at source (script-block logging
+            # captures Ophira's source during collection; hunt rules self-match on it later).
+            $selfFn = if (Get-Command Test-PsEventSelfNoise -ErrorAction SilentlyContinue) { ${function:Test-PsEventSelfNoise} } else { $null }
+            if ($selfFn) {
+                $selfN = 0
+                $ev = @($ev | Where-Object { if ("$($_.Id)" -eq '4104' -and (& $selfFn $_)) { $selfN++; $false } else { $true } })
+                if ($selfN -gt 0) { Write-CaseLog "    powershell_events: $($selfN) self-noise scriptblock(s) excluded (our own compile blocks)" 'DarkGray' }
+            }
             Save-Rows -Name 'powershell_events' -Rows $ev
             Export-Evtx -LogName 'Microsoft-Windows-PowerShell/Operational' -FileName 'PowerShell_Operational.evtx'
         } }
@@ -7299,6 +7310,25 @@ function Test-SigmaRoutineNoise {
     return $false
 }
 
+function Test-PsEventSelfNoise {
+    # v7.0: a powershell_events 4104 row is self-noise when the scriptblock text is OUR
+    # OWN source - script-block logging captures Ophira's compile blocks during collection
+    # ('Creating Scriptblock text (N of M)'), and rule regexes then match their own literal
+    # alternatives inside that text (real case: the Defender kill-switch rule fired on its
+    # own 'disablerealtimemonitoring' pattern line; the DCOM rule matched its pattern table).
+    # Marker-based (tool-unique identifiers), never process-name based - powershell.exe is
+    # both the attacker's shell and ours. Two marker classes: strong tokens anywhere in the
+    # message, and rule-table shapes (Attck=/Pat=, our invented property names) inside
+    # compile-block chunks - a chunk of the pattern tables carries no function names.
+    param($row)
+    if ($null -eq $row) { return $false }
+    $m = "$($row.Message)"
+    if (-not $m) { return $false }
+    if ($m -match '(?i)ophira|get-compromiseverdict|new-huntfindings|invoke-nativetool|save-rows|\$tampercmds|\$script:sharedfunctions|ophira_|get-attackstagemap|get-leadcards|new-fleettrend') { return $true }
+    if ($m -match '(?i)creating scriptblock text' -and $m -match '(?i)attck = |pat = |sev = |& \$find|& \$trace') { return $true }
+    return $false
+}
+
 function Remove-SigmaDuplicateEvents {
     # v2.55: two Sigma rules can fire on the SAME event (e.g. both 4648-explicit-logon rules
     # match every EID 4648). Dedupe by RecordID so one event counts once across all rules.
@@ -7582,7 +7612,7 @@ a{color:var(--acc);text-decoration:none}a:hover{color:var(--tx)}
 [data-theme=light] .HIGH{background:#fbe4e5;color:#a12629}[data-theme=light] .MEDIUM{background:#faf0d7;color:#7a5a0a}[data-theme=light] .LOW{background:#ddf3e6;color:#136a3d}[data-theme=light] .INFO{background:#dde9f8;color:#1c4d86}
 .ev{display:inline-block;background:var(--bg3);border:1px solid var(--line2);border-radius:4px;padding:2px 8px;margin:3px 4px 0 0;font-size:11px;color:var(--tx2)}
 .path{font-family:Consolas,monospace;font-size:12px;color:var(--acc);overflow-wrap:anywhere}
-table{border-collapse:collapse;width:100%;max-width:100%;font-size:13px}th,td{border:1px solid var(--line);padding:7px 11px;text-align:left;overflow-wrap:anywhere;line-height:1.5;vertical-align:top}
+table{border-collapse:collapse;width:100%;max-width:100%;font-size:13px}th,td{border:1px solid var(--line);padding:7px 11px;text-align:left;overflow-wrap:break-word;line-height:1.5;vertical-align:top}
 th{background:linear-gradient(var(--bg3),var(--bg2));color:var(--acc);position:sticky;top:50px;z-index:2}tr:nth-child(even){background:var(--bg3)}
 table.tct th{white-space:nowrap}
 details{margin:10px 0;padding:6px 10px;background:var(--bg2);border:1px solid var(--line);border-radius:8px}summary{cursor:pointer;padding:4px 0}
@@ -8333,7 +8363,13 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
                 $cls = if ($ld.Rank -eq 'crit') { 'lead lead-crit' } else { 'lead lead-med' }
                 $null = $sb.AppendLine("<div class='$cls'><div class='leadtitle'>$n2. $(ConvertTo-HtmlEsc $ld.Title) <span class='leadclass'>$(ConvertTo-HtmlEsc $ld.Class)</span></div>")
                 if ("$($ld.Ident)") { $null = $sb.AppendLine("<div class='path' style='word-break:break-all'>$(ConvertTo-HtmlEsc $ld.Ident)$(if ($ld.Extra) { " - $(ConvertTo-HtmlEsc $ld.Extra)" })</div>") }
-                if ("$($ld.Why)") { $null = $sb.AppendLine("<div style='margin-top:4px'>$(ConvertTo-HtmlEsc $ld.Why)</div>") }
+                if ("$($ld.Why)") {
+                    # v7.0: long evidence (4104 scriptblocks) reads better in the anchored
+                    # section - clip the card text, keep the data in Hunt/Processes/etc.
+                    $ldWhy = "$($ld.Why)"
+                    if ($ldWhy.Length -gt 300) { $ldWhy = $ldWhy.Substring(0, 300) + ' ...[truncated - full text in the linked section]' }
+                    $null = $sb.AppendLine("<div style='margin-top:4px'>$(ConvertTo-HtmlEsc $ldWhy)</div>")
+                }
                 # task 8: the one upgrade/dismiss line (absent for unmapped classes)
                 $up2 = $null
                 foreach ($up in $leadUpg) { if ("$($ld.Class)" -like $up.K) { $up2 = $up.L; break } }
@@ -12184,6 +12220,8 @@ function New-ReconSessions {
     # DISTINCT tools inside one short session is hands-on-keyboard recon, not a stray whoami.
     $reconRe = '^(whoami|net1?|nltest|quser|qwinsta|query|tasklist|systeminfo|ipconfig|nslookup|arp|netstat|nbtstat|route|wmic|klist|dsquery|dsget|csvde|ldifde|adfind|dsacls|vaultcmd|driverquery|reg|sc)$'
     $reconPsRe = '(?i)\b(get-ad(user|computer|group|domain|forest|object)|get-local(group|user)|get-domaincomputer|nltest|net\s+(user|group|localgroup|domain|view|session|use))\b'
+    $psSelfTest = $null
+    if (Get-Command Test-PsEventSelfNoise -ErrorAction SilentlyContinue) { $psSelfTest = ${function:Test-PsEventSelfNoise} }
     $ev = New-Object System.Collections.Generic.List[object]
     $addEv = {
         param([datetime]$t, [string]$name, [string]$cmd, [string]$src)
@@ -12204,6 +12242,7 @@ function New-ReconSessions {
     }
     foreach ($r in @(Import-CaseCsv 'powershell_events')) {
         if ("$($r.Id)" -ne '4104') { continue }
+        if ($psSelfTest -and (& $psSelfTest $r)) { continue }
         $m = "$($r.Message)"
         if ($m -notmatch $reconPsRe -or $m -match '__cmdletization') { continue }
         $t = [datetime]::MinValue
@@ -12887,6 +12926,10 @@ function New-HuntFindings {
     # Hunt techniques ported from Velociraptor-style detection logic + APT TTPs.
     # Findings feed the report, entity correlation and (R1-R4) the verdict.
     $out = New-Object System.Collections.Generic.List[object]
+    # v7.0: 4104 self-noise gate - script-block logging captures our own compile blocks;
+    # rule regexes then match their own literal text (harness-safe Get-Command guard).
+    $psSelfTest = $null
+    if (Get-Command Test-PsEventSelfNoise -ErrorAction SilentlyContinue) { $psSelfTest = ${function:Test-PsEventSelfNoise} }
     $find = {
         # v7.0: optional structured join keys - attack chains (S2) group steps by account/
         # process/IP/time. Positional 5-arg calls stay unchanged; keys are passed only where
@@ -14254,7 +14297,7 @@ function New-HuntFindings {
     }
     foreach ($r64src in @('security_proc_events', 'sysmon_proc_create', 'powershell_events')) {
         foreach ($r64c in @(Import-CaseCsv $r64src)) {
-            if ($r64src -eq 'powershell_events' -and "$($r64c.Id)" -ne '4104') { continue }
+            if ($r64src -eq 'powershell_events' -and (("$($r64c.Id)" -ne '4104') -or ($psSelfTest -and (& $psSelfTest $r64c)))) { continue }
             $r64cmd = if ($r64src -eq 'powershell_events') { "$($r64c.Message)" } else { "$($r64c.CommandLine)" }
             if (-not $r64cmd -or $r64cmd -notmatch '(?i)comsvcs\.dll.{0,60}minidump') { continue }
             if ($r64Seen.ContainsKey("c|$r64src")) { continue }
@@ -14277,7 +14320,7 @@ function New-HuntFindings {
     $r65Seen = @{}
     foreach ($r65src in @('security_proc_events', 'sysmon_proc_create', 'powershell_events')) {
         foreach ($r65c in @(Import-CaseCsv $r65src)) {
-            if ($r65src -eq 'powershell_events' -and "$($r65c.Id)" -ne '4104') { continue }
+            if ($r65src -eq 'powershell_events' -and (("$($r65c.Id)" -ne '4104') -or ($psSelfTest -and (& $psSelfTest $r65c)))) { continue }
             $r65cmd = if ($r65src -eq 'powershell_events') { "$($r65c.Message)" } else { "$($r65c.CommandLine)" }
             if (-not $r65cmd) { continue }
             foreach ($r65p in $r65Pats) {
@@ -14397,7 +14440,7 @@ function New-HuntFindings {
     $r70Seen = @{}
     foreach ($r70src in @('security_proc_events', 'sysmon_proc_create', 'powershell_events')) {
         foreach ($r70c in @(Import-CaseCsv $r70src)) {
-            if ($r70src -eq 'powershell_events' -and "$($r70c.Id)" -ne '4104') { continue }
+            if ($r70src -eq 'powershell_events' -and (("$($r70c.Id)" -ne '4104') -or ($psSelfTest -and (& $psSelfTest $r70c)))) { continue }
             $r70cmd = if ($r70src -eq 'powershell_events') { "$($r70c.Message)" } else { "$($r70c.CommandLine)" }
             if (-not $r70cmd) { continue }
             foreach ($r70p in $r70Pats) {
@@ -14774,6 +14817,7 @@ function New-HuntFindings {
     }
     foreach ($tc3 in @(Import-CaseCsv 'powershell_events')) {
         if ("$($tc3.Id)" -ne '4104') { continue }
+        if ($psSelfTest -and (& $psSelfTest $tc3)) { continue }
         $tcc = "$($tc3.Message)"
         if (-not $tcc) { continue }
         $tamperCmds.Add([pscustomobject]@{ Leaf = 'powershell'; Cmd = $tcc; Src = 'PS 4104' })
@@ -14855,7 +14899,7 @@ function New-HuntFindings {
         # feature updates - an in-place upgrade copies Start Menu items with today's $FN
         # while $SI keeps the image date (870-day "skews" on stock Windows files). Only
         # user-land executables carry timestomping weight.
-        if ("$($r92r.Path)" -match '(?i)\\Windows\\|\\Program Files\\|\\ProgramData\\Microsoft\\|\\WindowsApps') { continue }
+        if ("$($r92r.Path)" -match '(?i)\\Windows\\|\\Program Files\\|\\ProgramData\\|\\WindowsApps') { continue }
         if ("$($r92r.Name)" -notmatch '\.(exe|dll|scr|ps1|vbs|js|hta|bat|cmd|jar|sys|ocx|cpl)$') { continue }
         $r92N++
         & $find 'MFT attribute skew - SI/FN creation gap' 'medium' "$($r92r.Name)" "SI created $($r92si.ToString('yyyy-MM-dd', $r92inv)) vs FN created $($r92fn.ToString('yyyy-MM-dd', $r92inv)) ($([int]$r92days) days apart) - $($r92r.Path) (2+ year gap between MFT creation attributes; timestomping shape - corroborate with execution)" 'T1070.006'
@@ -14991,7 +15035,7 @@ function New-HuntFindings {
     }
     foreach ($r72s in @('security_proc_events', 'sysmon_proc_create', 'powershell_events')) {
         foreach ($r72p in @(Import-CaseCsv $r72s)) {
-            if ("$r72s" -eq 'powershell_events' -and "$($r72p.Id)" -ne '4104') { continue }
+            if ("$r72s" -eq 'powershell_events' -and (("$($r72p.Id)" -ne '4104') -or ($psSelfTest -and (& $psSelfTest $r72p)))) { continue }
             $r72c = if ("$r72s" -eq 'powershell_events') { "$($r72p.Message)" } else { "$($r72p.CommandLine)" }
             if ($r72c -match '(?i)VulnerableDriverBlocklistEnable' -and $r72c -match '(?i)/d\s+"?0+"?(\s|/|$)' -and $r72c -match '(?i)\badd\b') {
                 $r72N++
@@ -15101,7 +15145,7 @@ function New-HuntFindings {
     $r76Seen = @{}
     foreach ($r76s in @('security_proc_events', 'sysmon_proc_create', 'powershell_events')) {
         foreach ($r76p in @(Import-CaseCsv $r76s)) {
-            if ("$r76s" -eq 'powershell_events' -and "$($r76p.Id)" -ne '4104') { continue }
+            if ("$r76s" -eq 'powershell_events' -and (("$($r76p.Id)" -ne '4104') -or ($psSelfTest -and (& $psSelfTest $r76p)))) { continue }
             $r76c = if ("$r76s" -eq 'powershell_events') { "$($r76p.Message)" } else { "$($r76p.CommandLine)" }
             if (-not $r76c) { continue }
             if ($r76c -match '(?i)bcdedit.{0,60}testsigning.{0,10}(yes|on|1)(\s|$)') {

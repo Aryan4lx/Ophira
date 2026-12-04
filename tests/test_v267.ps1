@@ -259,10 +259,10 @@ if ($lines4.Count -ge 6100) {
     #    casts at 7215 (below - collector PID, try/catch) and 10959 (above - SRUM byte casts)
     # v7.0 (FP-notes appendix): Get-RuleFpNotes + report section +27; markers procTop 8621,
     #    rcCol 9523; casts at 7244 (below - collector PID, try/catch) and 11005 (above - SRUM)
-    # v7.0 (research batch A, R88-R92 tamper rules): +~40 lines mid-hunt pushed the collector
-    #    PID cast from 7244 to 7250 (above the old 7248 start) and SRUM casts to 11028;
-    #    markers procTop 8630, rcCol 9593; window now 7256..11024
-    $region4 = ($lines4[7256..11024] -join "`n")
+    # v7.0 (UI review round 2: Test-PsEventSelfNoise helper + gates + collector + lead clip):
+    #    +~90 lines mid-file; guarded casts now 7266 (Test-SigmaSelfNoise rowPid, try/catch)
+    #    below and 11075 (SRUM byte casts, try/catch) above; window now 7280..11060
+    $region4 = ($lines4[7280..11060] -join "`n")
     Check "B5: no bare [int]quoted casts left in the report region" (-not $region4.Contains('[int]"$('))
     Check "B5: no bare [double]quoted casts left in the report region" (-not $region4.Contains('[double]"$('))
     Check "B5: no bare [long]quoted casts left in the report region" (-not $region4.Contains('[long]"$('))
