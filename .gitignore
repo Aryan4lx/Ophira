@@ -34,3 +34,6 @@ share/
 /docs/agents/
 /docs/research/
 /docs/superpowers/
+
+# _ui_mockups local working tree (mockups, PNGs)
+_ui_mockups/

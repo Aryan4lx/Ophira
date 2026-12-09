@@ -1,3 +1,12 @@
+## v7.1 - hygiene release: version bump, gitignore, baseline refresh
+
+Headline: the toolkit stays the same; the working tree gets clean and the release line advances.
+
+- Version bump 7.0 -> 7.1 across `Ophira.ps1` header and `$ScriptVersion`.
+- Gitignore: `_ui_mockups/` working tree (mockups, PNGs) excluded from git so the tree stays clean.
+- USB first-seen device -> execution slice deferred to a focused next session; touch points mapped (`Ophira.ps1:14254-14284`, R5 `usb_devices`).
+- No behavior change: syntax gate and fixture suites stay green.
+
 ## v7.0 - attack chains, hunt rules R77-R99, fleet drift tracking, payload story, verdict honesty
 
 Headline: the report now answers "how did they get in, what did they touch, which hosts are one intrusion" - and says noticeably less nonsense while doing it.
