@@ -50,7 +50,7 @@ $r4 = @(New-FleetWaveRows (New-Object 'System.Collections.Generic.List[object]')
 Check 'empty input' ($r4.Count -eq 0) ''
 
 # wiring pins
-Check 'version bumped' ($src -match 'Ophira v7\.0' -and $src -match '\$ScriptVersion = "7\.0"') ''
+Check 'version bumped' ($src -match 'Ophira v7\.1' -and $src -match '\$ScriptVersion = "7\.1"') ''
 Check 'merge ingests amcache stamps' ($src.Contains("foreach (`$cn in @('FileKeyLastWriteTimestamp', 'KeyLastWriteTimestamp', 'LastWriteTimestamp'))")) ''
 Check 'waves csv exported' ($src.Contains("fleet_waves.csv")) ''
 Check 'report h2 present' ($src.Contains('Deployment waves (coordinated first-seen across hosts)')) ''

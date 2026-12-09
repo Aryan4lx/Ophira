@@ -35,7 +35,7 @@ function New-ManifestFixture {
         $rows.Add(("{0,-70} {1,12} {2}" -f $k, (Get-Item -LiteralPath $p).Length, $h))
     }
     $mf = New-Object System.Collections.Generic.List[string]
-    $mf.Add('Ophira v7.0 manifest'); $mf.Add('')
+    $mf.Add('Ophira v7.1 manifest'); $mf.Add('')
     foreach ($rw in $rows) { $mf.Add($rw) }
     [IO.File]::WriteAllLines((Join-Path $d 'manifest.txt'), $mf.ToArray(), (New-Object System.Text.UTF8Encoding($false)))
     return $d
