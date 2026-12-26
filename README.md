@@ -279,6 +279,8 @@ Merges N case zips â†' `fleet_report.csv` + **`fleet_report.html`** (**per-ho
 | LOLDrivers datasets | malicious/vulnerable driver hash xref (8.10) - endpoint | https://github.com/magicsword-io/LOLDrivers |
 | yara-x | YARA scan of flagged binaries (4.7), MIT rule pack bundled - endpoint | https://github.com/VirusTotal/yara-x/releases |
 
+**Optional download pins:** copy `tools\tool_pins.txt.sample` to `tools\tool_pins.txt` and fill in trusted SHA-256 hashes (`name=sha256`) to pin `-Mode Setup` downloads - a mismatch refuses the install, and every download is recorded in `tools\tool_receipts.txt`.
+
 **Push tools packaging is AV-resilient**: Defender flags a few bundled Sigma `.yml` files (rules that *describe* Defender tampering) and can block bulk archiving - `-PushTools` zips per-file and skips whatever AV objects to, with the skip count shown.
 
 **KAPE and Kansa:** Ophira deliberately replaces Kansa (push/run/remove + log modules are built in, with verdicts and fleet on top). [KAPE](https://www.kroll.com/en/insights/publications/cyber/kroll-artifact-parser-extractor-kape) is a great **complement, not a replacement**: when one box needs deep full-disk acquisition beyond triage scope, run KAPE separately on that box - our `raw\` evidence covers the common artifacts so you only escalate when needed.

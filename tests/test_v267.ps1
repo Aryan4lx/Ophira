@@ -218,7 +218,11 @@ if ($msi.Success -and $msd.Success) {
 
 # ---- B5 source-scan: the previously-fatal report casts route through the helpers ----
 $lines4 = $src -split "\r?\n"
-if ($lines4.Count -ge 6100) {
+# v7.1: extract the report region structurally (function body) instead of a hardcoded line window
+$rStart = -1; $rEnd = -1
+for ($ri = 0; $ri -lt $lines4.Count; $ri++) { if ($lines4[$ri] -match '^function New-HtmlReport \{') { $rStart = $ri; break } }
+if ($rStart -ge 0) { for ($ri = $rStart + 1; $ri -lt $lines4.Count; $ri++) { if ($lines4[$ri] -match '^\}') { $rEnd = $ri; break } } }
+if ($rStart -ge 0 -and $rEnd -gt $rStart) {
     # window end widened 6099 -> 6199 (v2.68 Task 2 added ~11 lines upstream, pushing the
     # process-chain sort past the old slice - same report region, no behavioral change)
     # window shifted 5199..6199 -> 5534..6534 (v2.69 F2 help block added ~291 lines above
@@ -261,8 +265,9 @@ if ($lines4.Count -ge 6100) {
     #    rcCol 9523; casts at 7244 (below - collector PID, try/catch) and 11005 (above - SRUM)
     # v7.0 (UI review round 2: Test-PsEventSelfNoise helper + gates + collector + lead clip):
     #    +~90 lines mid-file; guarded casts now 7266 (Test-SigmaSelfNoise rowPid, try/catch)
-    #    below and 11075 (SRUM byte casts, try/catch) above; window now 7280..11060
-    $region4 = ($lines4[7280..11060] -join "`n")
+    #    below and 11103 (SRUM byte casts, try/catch) above; window now 7308..11088
+    #    (+15 from the Get-Sha256Hex helper above Save-Rows, +13 from the Import-CaseCsv memo cache)
+    $region4 = ($lines4[$rStart..$rEnd] -join "`n")
     Check "B5: no bare [int]quoted casts left in the report region" (-not $region4.Contains('[int]"$('))
     Check "B5: no bare [double]quoted casts left in the report region" (-not $region4.Contains('[double]"$('))
     Check "B5: no bare [long]quoted casts left in the report region" (-not $region4.Contains('[long]"$('))

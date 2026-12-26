@@ -1,4 +1,4 @@
-# test_v407.ps1 - v7.0 feature 3: analyst annotations (annotations.json in the case root)
+﻿# test_v407.ps1 - v7.0 feature 3: analyst annotations (annotations.json in the case root)
 #   FP marking ('false-positive') removes a hunt finding from the VERDICT input only
 #   (report keeps every row - same honesty rule as the EcsConfigs filter),
 #   'override' with rank sets LevelRank directly + carries the note in caveats.
@@ -16,7 +16,7 @@ function Write-CaseLog { param([string]$Message, [string]$Color = 'Gray') $null 
 $m = [regex]::Match($src, '(?s)function Get-InvariantDate \{.*?\r?\n\}')
 if (-not $m.Success) { throw 'Get-InvariantDate extract failed' }
 Invoke-Expression $m.Value
-foreach ($n in 'Get-FindingKey', 'Get-CaseAnnotations', 'Get-CompromiseVerdict', 'Get-LvlRank') {
+foreach ($n in 'Get-FindingKey', 'Get-CaseAnnotations', 'Get-CompromiseVerdict', 'Get-LvlRank', 'Test-SigmaSelfNoise', 'Remove-SigmaDuplicateEvents', 'Test-SigmaRoutineNoise') {
     $m = [regex]::Match($src, "(?s)function $n \{.*?\r?\n\}")
     if (-not $m.Success) { throw "$n extract failed" }
     Invoke-Expression $m.Value

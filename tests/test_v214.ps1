@@ -77,10 +77,9 @@ Set-Content -LiteralPath (Join-Path $lolDir 'samples_malicious.sha256') -Value '
 Set-Content -LiteralPath (Join-Path $lolDir 'samples_vulnerable.sha256') -Value 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' -Encoding ASCII
 foreach ($f in @('evil.sys', 'vuln.sys', 'clean.sys')) { Set-Content -LiteralPath (Join-Path $drvDir $f) -Value 'fake driver' -Encoding ASCII }
 function Get-ToolsDir { $toolsTmp }
-function Get-FileHash { param($LiteralPath, $Algorithm)
+function Get-Sha256Hex { param([string]$LiteralPath)
     $n = Split-Path $LiteralPath -Leaf
-    $h = @{ 'evil.sys' = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'; 'vuln.sys' = 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB'; 'clean.sys' = 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc' }[$n]
-    [pscustomobject]@{ Hash = $h; Path = $LiteralPath }
+    return @{ 'evil.sys' = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'; 'vuln.sys' = 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB'; 'clean.sys' = 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc' }[$n]
 }
 New-Csv (Join-Path $csvDir 'drivers.csv') @('"Name","DisplayName","PathName","State","StartMode"') @(
     ('"evilSvc","Evil Driver","{0}","Running","3"' -f (Join-Path $drvDir 'evil.sys')),

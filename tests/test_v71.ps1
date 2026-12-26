@@ -1,4 +1,4 @@
-# test_v71.ps1 - v7.0 S1 structured finding joins (EvidenceTime + J* keys)
+﻿# test_v71.ps1 - v7.0 S1 structured finding joins (EvidenceTime + J* keys)
 # House harness: extract New-HuntFindings + Get-InvariantDate from Ophira.ps1, stub the
 # case-CSV layer, run rules over synthetic fixtures, assert on captured hunt_findings rows.
 $ErrorActionPreference = 'Stop'
@@ -20,7 +20,7 @@ foreach ($n in 'New-AttackChains', 'Get-EntityKeyMap') {
     try { . ([ScriptBlock]::Create((Get-Fn $n))) } catch { $hasChains = $false }
 }
 $hasVerdict = $true
-foreach ($n in 'Get-FindingKey', 'Get-CaseAnnotations', 'Get-CompromiseVerdict', 'Get-LvlRank') {
+foreach ($n in 'Get-FindingKey', 'Get-CaseAnnotations', 'Get-CompromiseVerdict', 'Get-LvlRank', 'Test-SigmaSelfNoise', 'Remove-SigmaDuplicateEvents', 'Test-SigmaRoutineNoise') {
     try { . ([ScriptBlock]::Create((Get-Fn $n))) } catch { $hasVerdict = $false }
 }
 

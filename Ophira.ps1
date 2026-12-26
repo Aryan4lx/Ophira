@@ -1,5 +1,5 @@
 ﻿<#
-Ophira v7.1  -  Windows Endpoint Triage Toolkit
+Ophira v7.2  -  Windows Endpoint Triage Toolkit
 READ-ONLY by design: never modifies the system, only reads and copies data
 into its own output folder. Intended to be handed to a system owner or run
 by a responder during early triage / threat hunting.
@@ -397,7 +397,7 @@ param(
     [switch]$ShareZip
 )
 
-$ScriptVersion = "7.1"
+$ScriptVersion = "7.2"
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 
@@ -414,6 +414,22 @@ if ($PSVersionTable.PSVersion.Major -lt 5) {
     try { $null = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown') } catch { }
     exit 1
 }
+function Initialize-PSModulePath {
+    # PowerShell 7 shells leak PS7 module paths into Windows PowerShell 5.1, which makes
+    # built-in modules (Utility/Security) load the wrong version and cmdlets like
+    # Get-AuthenticodeSignature disappear; put the 5.1 module dirs first.
+    if ($PSVersionTable.PSVersion.Major -ge 6) { return }
+    $out = New-Object System.Collections.Generic.List[string]
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($p in @("$env:ProgramFiles\WindowsPowerShell\Modules", "$env:SystemRoot\system32\WindowsPowerShell\v1.0\Modules")) {
+        if ($p -and [IO.Directory]::Exists($p) -and $seen.Add($p)) { $out.Add($p) }
+    }
+    foreach ($p in @($env:PSModulePath -split ';')) {
+        if ($p -and $seen.Add($p)) { $out.Add($p) }
+    }
+    if ($out.Count -gt 0) { $env:PSModulePath = ($out.ToArray() -join ';') }
+}
+Initialize-PSModulePath
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 
 # v2.69 (F2): help has ONE source of truth - the comment-based help block above the param
@@ -729,6 +745,21 @@ function Import-CsvFlatMapped {
     return @()
 }
 
+function Get-Sha256Hex {
+    # .NET SHA256 directly: Get-FileHash comes from Microsoft.PowerShell.Utility, which fails
+    # to autoload under PS 5.1 when a PowerShell 7 PSModulePath leaks in (tests caught HASH-ERROR).
+    param([string]$LiteralPath)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $fs = $null
+    try {
+        $fs = [System.IO.File]::Open($LiteralPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        $bytes = $sha.ComputeHash($fs)
+    } finally {
+        if ($fs) { $fs.Dispose() }
+        $sha.Dispose()
+    }
+    return ([System.BitConverter]::ToString($bytes) -replace '-', '')
+}
 function Save-Rows {
     param([string]$Name, $Rows)
     $path = Get-CaseCsvFullPath $Name
@@ -765,6 +796,13 @@ function Save-Rows {
         "FAILED: $($_.Exception.Message)" | Set-Content -LiteralPath $path -Encoding UTF8
         Write-CaseLog "    csv\$rel FAILED" 'DarkYellow'
         if ($null -ne $script:SavedArtifacts) { $script:SavedArtifacts.Add([pscustomobject]@{ Path = "csv\$rel"; Rows = -1 }) }
+    }
+    # Batch 3: drop any memoized read for this file (same-run rewrites: hunt_findings, verdict...)
+    if ($script:CsvCache) {
+        try {
+            $ck = ([IO.Path]::GetFullPath($path)).ToLowerInvariant()
+            if ($script:CsvCache.ContainsKey($ck)) { $null = $script:CsvCache.Remove($ck) }
+        } catch { }
     }
 }
 
@@ -1031,7 +1069,7 @@ function Get-SignatureInfo {
         $signer = ''
         if ($sig.SignerCertificate) { $signer = ($sig.SignerCertificate.Subject -replace ',.*$', '') -replace '^CN=', '' }
         return [pscustomobject]@{ Status = "$($sig.Status)"; Signer = $signer }
-    } catch { return $null }
+    } catch { return [pscustomobject]@{ Status = 'Unknown'; Signer = '' } }
 }
 
 function Get-ProcessInventory {
@@ -1360,6 +1398,32 @@ function Show-ToolLinks {
     Write-Host "Tip: -Mode Setup downloads winpmem/hayabusa/volatility3/chainsaw into tools\ automatically." -ForegroundColor Yellow
 }
 
+function Read-ToolPins {
+    param([string]$PinsFile)
+    $pins = @{}
+    if ($PinsFile -and (Test-Path -LiteralPath $PinsFile)) {
+        foreach ($ln in (Get-Content -LiteralPath $PinsFile -ErrorAction SilentlyContinue)) {
+            $l = ("$ln" -replace '#.*$', '').Trim()
+            if ($l -match '^([^=]+)=(.{32,})$') { $pins[$Matches[1].Trim().ToLower()] = $Matches[2].Trim().ToLower() }
+        }
+    }
+    return $pins
+}
+function Test-ToolPinHash {
+    param([string]$Name, [string]$AssetFile, [hashtable]$Pins, [string]$ReceiptFile)
+    if (-not (Test-Path -LiteralPath $AssetFile)) { return $true }
+    $h = (Get-Sha256Hex -LiteralPath $AssetFile).ToLower()
+    $pin = $null
+    if ($null -ne $Pins -and $Pins.ContainsKey($Name.ToLower())) { $pin = $Pins[$Name.ToLower()] }
+    if ($pin -and $pin -ne $h) {
+        Write-Host "  PIN MISMATCH for $Name - expected $pin got $h" -ForegroundColor Red
+        Write-Host '  refusing to install a binary that does not match the pinned hash. Update tools\tool_pins.txt consciously if the new version is trusted.' -ForegroundColor Yellow
+        return $false
+    }
+    try { Add-Content -LiteralPath $ReceiptFile -Value "$Name|$([IO.Path]::GetFileName($AssetFile))|$h|$(Get-Date -Format 'yyyy-MM-dd HH:mm')" -ErrorAction SilentlyContinue } catch { }
+    if ($pin) { Write-Host "  hash OK (pinned): $h" -ForegroundColor Green } else { Write-Host "  sha256: $h" -ForegroundColor DarkGray }
+    return $true
+}
 function Invoke-SetupMode {
     param([string[]]$Wanted)
     if ($Wanted) { $Wanted = @($Wanted | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
@@ -1370,28 +1434,11 @@ function Invoke-SetupMode {
     # Every successful download appends 'name|asset|sha256|date' to tools\tool_receipts.txt
     # so a case can prove later which binary version produced its evidence.
     $pinsFile = Join-Path $toolsDir 'tool_pins.txt'
-    $pins = @{}
-    if (Test-Path -LiteralPath $pinsFile) {
-        foreach ($ln in (Get-Content -LiteralPath $pinsFile -ErrorAction SilentlyContinue)) {
-            $l = ($ln -replace '#.*$', '').Trim()
-            if ($l -match '^([^=]+)=(.{32,})$') { $pins[$Matches[1].Trim().ToLower()] = $Matches[2].Trim().ToLower() }
-        }
+    $pins = Read-ToolPins -PinsFile $pinsFile
+    if (-not (Test-Path -LiteralPath $pinsFile)) {
+        Write-Host '  NOTE: tools\tool_pins.txt not found - downloads are hash-recorded but not pinned (copy tools\tool_pins.txt.sample to pin).' -ForegroundColor Yellow
     }
     $receiptFile = Join-Path $toolsDir 'tool_receipts.txt'
-    $confirmTool = {
-        param([string]$Name, [string]$AssetFile)
-        if (-not (Test-Path -LiteralPath $AssetFile)) { return $true }
-        $h = (Get-FileHash -LiteralPath $AssetFile -Algorithm SHA256).Hash.ToLower()
-        $pin = $null; if ($pins.ContainsKey($Name.ToLower())) { $pin = $pins[$Name.ToLower()] }
-        if ($pin -and $pin -ne $h) {
-            Write-Host "  PIN MISMATCH for $Name - expected $pin got $h" -ForegroundColor Red
-            Write-Host '  refusing to install a binary that does not match the pinned hash. Update tools\tool_pins.txt consciously if the new version is trusted.' -ForegroundColor Yellow
-            return $false
-        }
-        try { Add-Content -LiteralPath $receiptFile -Value "$Name|$([IO.Path]::GetFileName($AssetFile))|$h|$(Get-Date -Format 'yyyy-MM-dd HH:mm')" -ErrorAction SilentlyContinue } catch { }
-        if ($pin) { Write-Host "  hash OK (pinned): $h" -ForegroundColor Green } else { Write-Host "  sha256: $h" -ForegroundColor DarkGray }
-        return $true
-    }
     $catalog = @(
         [pscustomobject]@{ Name = 'winpmem';     Repo = 'Velocidex/winpmem';                Pattern = '^go-winpmem_amd64.*signed\.exe$|^winpmem.*x64.*\.exe$'; Zip = $false; Target = 'endpoint' }
         [pscustomobject]@{ Name = 'hayabusa';    Repo = 'Yamato-Security/hayabusa';         Pattern = '^hayabusa-[\d\.]+-win-x64\.zip$'; Zip = $true; Target = 'endpoint' }
@@ -1430,7 +1477,7 @@ function Invoke-SetupMode {
                 foreach ($u in @($t.Raw)) {
                     $fn = ($u -split '/')[-1]
                     Invoke-WebRequest -Uri $u -OutFile (Join-Path $dest $fn) -UseBasicParsing -ErrorAction Stop
-                    if (-not (& $confirmTool $t.Name (Join-Path $dest $fn))) { Remove-Item (Join-Path $dest $fn) -Force -ErrorAction SilentlyContinue; continue }
+                    if (-not (Test-ToolPinHash -Name $t.Name -AssetFile (Join-Path $dest $fn) -Pins $pins -ReceiptFile $receiptFile)) { Remove-Item (Join-Path $dest $fn) -Force -ErrorAction SilentlyContinue; continue }
                 }
                 Write-Host "  saved -> tools\$target\$($t.Name)\" -ForegroundColor Green
                 $installed += $t.Name
@@ -1455,7 +1502,7 @@ function Invoke-SetupMode {
             if ($confirm -match '^[Nn]') { continue }
             $tmp = Join-Path ([IO.Path]::GetTempPath()) $assetName
             Invoke-WebRequest -Uri $assetUrl -OutFile $tmp -UseBasicParsing -ErrorAction Stop
-            if (-not (& $confirmTool $t.Name $tmp)) { Remove-Item $tmp -Force -ErrorAction SilentlyContinue; continue }
+            if (-not (Test-ToolPinHash -Name $t.Name -AssetFile $tmp -Pins $pins -ReceiptFile $receiptFile)) { Remove-Item $tmp -Force -ErrorAction SilentlyContinue; continue }
             if ($t.Zip) {
                 $dest = Join-Path (Join-Path $toolsDir $target) $t.Name
                 $keepRules = $null
@@ -1548,6 +1595,14 @@ else { Write-Output 'SYSMON-FAIL:service not running after install' }
 "@
 }
 
+function Test-DeployArgSafe {
+    # Remote Deploy builds a quoted powershell.exe command line; these chars break or inject args.
+    param([string]$Value, [string]$Kind)
+    if (-not $Value) { return $true }
+    if ($Kind -eq 'CaseID') { return ($Value -match '^[A-Za-z0-9._-]{1,64}$') }
+    if ($Value -match '["''`;]' -or $Value -match '[\r\n]' -or $Value -match '\$\(') { return $false }
+    return $true
+}
 function Invoke-DeployMode {
     # PSReviewUnusedParameter suppressions: all five flagged params ARE used - the analyzer's
     # body slice truncates at the first nested scriptblock ($worker), missing the uses
@@ -1640,6 +1695,8 @@ function Invoke-DeployMode {
                     } catch { $smNote = "sysmon install failed ($($_.Exception.Message)); " }
                 } else { $smNote = 'sysmon files missing - run -Mode Setup sysmon first; ' }
             }
+            if (-not (Test-DeployArgSafe $caseID 'CaseID')) { throw "invalid CaseID '$caseID' - letters, digits, . _ - only" }
+            if (-not (Test-DeployArgSafe $sharePath 'SharePath')) { throw "invalid SharePath - quotes, backticks, semicolons, newlines and `$() are not allowed" }
             $cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$remoteDir\Ophira.ps1`" -Mode Collect -NoMenu -NoElevate -Preset $preset -OutputPath `"$remoteDir\out`""
             if ($caseID) { $cmd += " -CaseID `"$caseID`"" }
             if ($sharePath) { $cmd += " -SharePath `"$sharePath`"" }
@@ -2116,6 +2173,8 @@ function Invoke-AnalyzeMode {
         if ((Test-Path (Join-Path $d.FullName 'case.json')) -and -not ($sources | Where-Object { $_.BaseName -eq $d.Name })) { $sources += $d }
     }
     if (-not $sources) { Write-Host "No OPHIRA_*/IRCASE_* packages found in $Path" -ForegroundColor Red; return }
+    $fleetTmpList = New-Object System.Collections.Generic.List[string]
+    try {
     $findings = @()
     $hosts = @()
     $evtxDirs = @()
@@ -2135,8 +2194,8 @@ $fleetUsb = New-Object System.Collections.Generic.List[object]  # v6.7: per-host
     $pool.Open()
     foreach ($src in $sources) {
         if ($src -is [System.IO.FileInfo]) {
-            $tmp = Join-Path ([IO.Path]::GetTempPath()) ("fleet_" + $src.BaseName)
-            if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+            $tmp = Join-Path ([IO.Path]::GetTempPath()) ("fleet_" + $src.BaseName + "_" + $PID + "_" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+            $null = $fleetTmpList.Add($tmp)
             $ps = [powershell]::Create()
             $null = $ps.AddScript($extractWorker.ToString()).AddArgument($src.FullName).AddArgument($tmp)
             $ps.RunspacePool = $pool
@@ -2727,7 +2786,7 @@ a{color:#7aa2f7;text-decoration:none}a:hover{color:#9ec1f0}.foot{margin-top:40px
             $null = $fsb.AppendLine("<h2>Fleet ATT&CK roll-up (Sigma-tagged detections across hosts)</h2><table><tr><th>Technique</th><th>Detections</th><th>Hosts</th></tr>")
             foreach ($k in @($ftech.Keys | Sort-Object { $ftech[$_].N } -Descending | Select-Object -First 40)) {
                 $href = 'https://attack.mitre.org/techniques/' + ($k -replace '\.', '/')
-                $null = $fsb.AppendLine("<tr><td><a target='_blank' href='$href'>$k</a></td><td>$($ftech[$k].N)</td><td>$($ftech[$k].Hosts.Count)</td></tr>")
+                $null = $fsb.AppendLine("<tr><td><a target='_blank' href='$(ConvertTo-HtmlEsc $href)'>$(ConvertTo-HtmlEsc $k)</a></td><td>$($ftech[$k].N)</td><td>$($ftech[$k].Hosts.Count)</td></tr>")
             }
             $null = $fsb.AppendLine("</table><div class='meta'>Load attack_layer_fleet.json at navigator.mitre.org for the full heat map.</div>")
             try {
@@ -2739,7 +2798,7 @@ a{color:#7aa2f7;text-decoration:none}a:hover{color:#9ec1f0}.foot{margin-top:40px
                     versions = @{ navigator = '4.9'; layer = '4.5' }
                     techniques = $layerTech
                 }
-                $flayer | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $OutFolder 'attack_layer_fleet.json') -Encoding UTF8
+                [IO.File]::WriteAllText((Join-Path $OutFolder 'attack_layer_fleet.json'), ($flayer | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
             } catch { }
         }
     }
@@ -2784,7 +2843,7 @@ a{color:#7aa2f7;text-decoration:none}a:hover{color:#9ec1f0}.foot{margin-top:40px
         } catch { }
     }
     $null = $fsb.AppendLine("<div class='foot'>Generated by Ophira -Mode Analyze. Per-host details: fleet_report.csv; Sigma timeline: fleet_hayabusa_timeline.csv / fleet_hayabusa_report.html</div></body></html>")
-    $fsb.ToString() | Set-Content -LiteralPath $fleetHtml -Encoding UTF8
+    [IO.File]::WriteAllText($fleetHtml, $fsb.ToString(), (New-Object System.Text.UTF8Encoding($false)))
 
     $summaryTxt = Join-Path $OutFolder 'fleet_summary.txt'
     $lines = @()
@@ -2813,9 +2872,10 @@ a{color:#7aa2f7;text-decoration:none}a:hover{color:#9ec1f0}.foot{margin-top:40px
     Write-Host "  fleet_summary.txt : $summaryTxt" -ForegroundColor Green
     if ($hayOut) { Write-Host "  hayabusa timeline : $hayOut" -ForegroundColor Green }
     Write-Host "================================================================" -ForegroundColor Green
-    foreach ($src in $sources) {
-        $tmp = Join-Path ([IO.Path]::GetTempPath()) ("fleet_" + $src.BaseName)
-        if ($tmp -and (Test-Path $tmp)) { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    } finally {
+        foreach ($d in $fleetTmpList.ToArray()) {
+            if ($d -and (Test-Path -LiteralPath $d)) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue }
+        }
     }
 }
 
@@ -2846,7 +2906,7 @@ function Invoke-FlashTriage {
         $paths = @($procs | Where-Object { $_.Path -and (Test-Path -LiteralPath $_.Path) } | Select-Object -ExpandProperty Path -Unique)
         foreach ($p in $paths) {
             try {
-                $h = (Get-FileHash -LiteralPath $p -Algorithm SHA256 -ErrorAction Stop).Hash
+                $h = Get-Sha256Hex -LiteralPath $p
                 if ($iocs.Hashes.ContainsKey($h)) {
                     $pn = ($procs | Where-Object { $_.Path -eq $p } | Select-Object -First 1)
                     $iocHits += [pscustomobject]@{ Type = 'SHA256'; Indicator = $h.Substring(0, 16) + '...'; Where = $p; Context = "process PID $($pn.PID)" }
@@ -2890,8 +2950,11 @@ function Invoke-FlashTriage {
 
     $scored = foreach ($b in $sigChecked) {
         $score = 0; $evidence = New-Object System.Collections.Generic.List[string]
+        $trustedSigned = ($b.SigStatus -eq 'Valid' -and (Test-TrustedPublisher $b.Signer))
         if ($b.Flags -match 'USER-WRITABLE-PATH') { $score += 1; $evidence.Add('runs-from-user-path') }
-        if ($b.Flags -match 'NO-COMPANY' -or $b.SigStatus -eq 'NotSigned') { $score += 2; $evidence.Add('unsigned/no-company') }
+        if ($b.SigStatus -eq 'NotSigned') { $score += 2; $evidence.Add('unsigned') }
+        elseif ($b.Flags -match 'NO-COMPANY' -and @('Valid', 'Unknown') -notcontains $b.SigStatus) { $score += 2; $evidence.Add('no-company') }
+        if ($b.SigStatus -eq 'Valid' -and -not $trustedSigned -and $b.Signer) { $evidence.Add("signed-untrusted-publisher:$($b.Signer)") }
         if ($b.Flags -match 'BINARY-MISSING') { $score += 3; $evidence.Add('binary-deleted-from-disk') }
         $myExt = @($ext | Where-Object { $_.PID -eq $b.PID })
         if ($myExt.Count -gt 0) {
@@ -2909,7 +2972,6 @@ function Invoke-FlashTriage {
             if ($taskRef.Count -gt 0) { $score += 2; $evidence.Add("persistence:task($($taskRef.Count))") }
         }
         $iocHit = [bool]($iocHits | Where-Object { $_.Where -eq $b.Path })
-        $trustedSigned = ($b.SigStatus -eq 'Valid' -and (Test-TrustedPublisher $b.Signer))
         if ($trustedSigned -and -not $iocHit) {
             $score = [Math]::Min($score, 2)
             $evidence.Add("signed-trusted-publisher:$($b.Signer)")
@@ -2949,7 +3011,8 @@ function Invoke-FlashTriage {
     try { if (Get-Command Get-SmbShare -ErrorAction SilentlyContinue) { $smbHosted = @(Get-SmbShare) } } catch { }
     $cmdOut = & cmdkey.exe /list 2>$null
     $cmdKeys = @($cmdOut | Select-String -Pattern 'Target:' | ForEach-Object { ($_ -replace '.*Target:\s*', '').Trim() })
-    Out-Flash ("SMB               : hosts {0} shares, mounts {1} remote, saved creds: {2}" -f $smbHosted.Count, $smbMaps.Count, $cmdKeys.Count) 'Gray'
+    Out-Flash ("SMB               : hosts {0} shares, mounts {1} remote" -f $smbHosted.Count, $smbMaps.Count) 'Gray'
+    Out-Flash ("STORED CREDENTIALS: {0} Credential Manager target(s) (may include non-SMB)" -f $cmdKeys.Count) 'Gray'
     foreach ($k in ($cmdKeys | Select-Object -First 5)) { Out-Flash "    cred: $k" 'DarkYellow' }
 
     $users = & quser.exe 2>$null
@@ -3625,8 +3688,8 @@ function Test-WebshellContent {
 
 $script:SharedFunctions = @(
     'Get-KitRoot', 'Get-ToolsDir', 'Copy-LockedFile', 'Get-LogStart', 'Get-IocList', 'Test-TrustedPublisher',
-    'Get-CaseCsvPath', 'Test-CaseCsv', 'Get-CaseCsvFullPath', 'Convert-LocalNaiveToUtc',
-    'Save-Rows', 'Out-RawText', 'Invoke-ExeCapture', 'Invoke-NativeTool', 'Get-WmiOrCim', 'Convert-WmiDate', 'Get-InvariantDate',
+    'Get-CaseCsvPath', 'Test-CaseCsv', 'Get-CaseCsvFullPath', 'Convert-LocalNaiveToUtc', 'Convert-ToWinPath',
+    'Save-Rows', 'Get-Sha256Hex', 'Out-RawText', 'Invoke-ExeCapture', 'Invoke-NativeTool', 'Get-WmiOrCim', 'Convert-WmiDate', 'Get-InvariantDate',
     'Test-IsPublicIp', 'Test-IsUserWritablePath', 'Get-SignatureInfo', 'Get-SysmonState',
     'Get-UserProfileList', 'Get-UserAssistRows', 'Get-UserMruRows', 'ConvertTo-Rot13', 'Get-FilteredEvents', 'Export-Evtx',
     'Import-CaseCsv', 'Invoke-BrowserIocXref', 'Get-EventDataRows', 'Get-IisW3cRows', 'Get-StartupInfoRows', 'Get-WerReportRows', 'Test-SigmaSelfNoise', 'Test-PsEventSelfNoise', 'Remove-SigmaDuplicateEvents', 'Get-IpCloudClass', 'Get-LocalAdminMembers',
@@ -3802,8 +3865,8 @@ $script:Modules = @(
             $rows = Get-ProcessInventory | Where-Object { $_.Path -and (Test-Path -LiteralPath $_.Path) } | Select-Object -ExpandProperty Path -Unique
             $hashed = foreach ($p in $rows) {
                 try {
-                    $h = Get-FileHash -LiteralPath $p -Algorithm SHA256 -ErrorAction Stop
-                    [pscustomobject]@{ Path = $p; SHA256 = $h.Hash }
+                    $h = Get-Sha256Hex -LiteralPath $p
+                    [pscustomobject]@{ Path = $p; SHA256 = $h }
                 } catch { [pscustomobject]@{ Path = $p; SHA256 = 'ERROR' } }
             }
             Save-Rows -Name 'process_hashes' -Rows $hashed
@@ -4594,7 +4657,7 @@ $script:Modules = @(
             $ids = @(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26)
             $ev = Get-FilteredEvents -LogName 'Microsoft-Windows-Sysmon/Operational' -Ids $ids -Start $start
             Save-Rows -Name 'sysmon_events' -Rows $ev
-            $net = @()
+            $net = New-Object System.Collections.Generic.List[object]
             try {
                 $filter = @{ LogName = 'Microsoft-Windows-Sysmon/Operational'; Id = 3 }
                 if ($start) { $filter.StartTime = $start }
@@ -4606,16 +4669,17 @@ $script:Modules = @(
                     # v2.94 (D1): keep the useful half of EID 3 - DestinationHostname/PortName
                     # (C2 over host names), Initiated (outbound vs inbound), SourceIp (pairing
                     # with firewall/auth data) and User (attribution)
-                    $net += [pscustomobject]@{
+                    $null = $net.Add([pscustomobject]@{
                         Time = $e.TimeCreated; Image = $d['Image']; DestIp = $d['DestinationIp']
                         DestPort = $d['DestinationPort']; DestHostname = $d['DestinationHostname']; DestPortName = $d['DestinationPortName']
                         Initiated = $d['Initiated']; SourceIp = $d['SourceIp']; Protocol = $d['Protocol']
                         User = $d['User']; ProcessGuid = $d['ProcessGuid']; ProcessId = $d['ProcessId']
-                    }
+                    })
                 }
             } catch { }
+            $net = $net.ToArray()
             Save-Rows -Name 'sysmon_network' -Rows $net
-            $dns = @()
+            $dns = New-Object System.Collections.Generic.List[object]
             try {
                 $filter = @{ LogName = 'Microsoft-Windows-Sysmon/Operational'; Id = 22 }
                 if ($start) { $filter.StartTime = $start }
@@ -4624,15 +4688,16 @@ $script:Modules = @(
                     $x = [xml]$e.ToXml()
                     $d = @{}
                     $x.Event.EventData.Data | ForEach-Object { $d[$_.Name] = $_.'#text' }
-                    $dns += [pscustomobject]@{
+                    $null = $dns.Add([pscustomobject]@{
                         Time = $e.TimeCreated; Image = $d['Image']; QueryName = $d['QueryName']
                         QueryResults = $d['QueryResults']; ProcessId = $d['ProcessId']; ProcessGuid = $d['ProcessGuid']
-                    }
+                    })
                 }
             } catch { }
+            $dns = $dns.ToArray()
             Save-Rows -Name 'sysmon_dns' -Rows $dns
             # EID 7: image loads - the DLL side-load data source
-            $img = @()
+            $img = New-Object System.Collections.Generic.List[object]
             try {
                 $filter = @{ LogName = 'Microsoft-Windows-Sysmon/Operational'; Id = 7 }
                 if ($start) { $filter.StartTime = $start }
@@ -4641,13 +4706,14 @@ $script:Modules = @(
                     $x = [xml]$e.ToXml()
                     $d = @{}
                     $x.Event.EventData.Data | ForEach-Object { $d[$_.Name] = $_.'#text' }
-                    $img += [pscustomobject]@{
+                    $null = $img.Add([pscustomobject]@{
                         Time = $e.TimeCreated; Process = $d['Image']; Dll = $d['ImageLoaded']
                         Signed = $d['Signed']; Signature = $d['Signature']; Company = $d['Company']; Description = $d['Description']
                         ProcessId = $d['ProcessId']; ProcessGuid = $d['ProcessGuid']
-                    }
+                    })
                 }
             } catch { }
+            $img = $img.ToArray()
             Save-Rows -Name 'sysmon_image_load' -Rows $img
             if ($img.Count -gt 0) { Write-CaseLog "    sysmon image loads: $($img.Count) (DLL side-load data source)" 'Gray' }
             # v2.20: EID 10 process access (LSASS-access data source), EID 13 registry (UAC-bypass/persistence), EID 2 file time (timestomping)
@@ -4857,7 +4923,7 @@ $script:Modules = @(
                     }
                 }
                 $sha = ''
-                try { $fi = Get-Item -LiteralPath $f2 -ErrorAction Stop; if ($fi.Length -lt 200MB) { $sha = (Get-FileHash -LiteralPath $f2 -Algorithm SHA256 -ErrorAction SilentlyContinue).Hash } } catch { }
+                try { $fi = Get-Item -LiteralPath $f2 -ErrorAction Stop; if ($fi.Length -lt 200MB) { $sha = Get-Sha256Hex -LiteralPath $f2 } } catch { }
                 $scanned.Add([pscustomobject]@{ File = $f2; SHA256 = $sha; Hits = $hitRules.Count; Rules = ($hitRules -join ';') })
                 }
             }
@@ -5571,7 +5637,8 @@ $script:Modules = @(
                     foreach ($plugin in @('windows.pslist.PsList', 'windows.cmdline.CmdLine', 'windows.svcscan.SvcScan')) {
                         $pn = ($plugin -split '\.')[-1]
                         Write-CaseLog "    vol3 quick pass: $pn" 'Cyan'
-                        & $vol.FullName -f $dump -r json $plugin 2>$null | Set-Content -LiteralPath (Join-Path $anDir "$pn.json") -Encoding UTF8
+                        $volJson = (& $vol.FullName -f $dump -r json $plugin 2>$null | Out-String)
+                        [IO.File]::WriteAllText((Join-Path $anDir "$pn.json"), $volJson, (New-Object System.Text.UTF8Encoding($false)))
                     }
                     Write-CaseLog "    vol3: malfind (injected-code regions)..." 'Cyan'
                     $mfCsv = Join-Path $CsvDir 'memory_malfind.csv'
@@ -6204,7 +6271,7 @@ public class OphiraDump {
             if ($p -and $p -notmatch '[\\/]') { $relSkip++; continue }
         if (-not $p -or -not (Test-Path -LiteralPath $p -PathType Leaf -ErrorAction SilentlyContinue)) { continue }
                 $hash = $null
-                try { $hash = (Get-FileHash -LiteralPath $p -Algorithm SHA256 -ErrorAction Stop).Hash.ToLower() } catch { continue }
+                try { $hash = (Get-Sha256Hex -LiteralPath $p).ToLower() } catch { continue }
                 $checked++
                 $status = ''
                 if ($malSet.ContainsKey($hash)) { $status = 'malicious' }
@@ -6579,7 +6646,7 @@ public class OphiraDump {
                 $readable = $true
                 try { $keyLines = @(Get-Content -LiteralPath $f.FullName -ErrorAction Stop | Where-Object { "$($_)" -and "$($_.Trim())" -notmatch '^(#|$)' }) } catch { $readable = $false }
                 $sha = ''
-                try { $sha = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256 -ErrorAction Stop).Hash } catch { }
+                try { $sha = Get-Sha256Hex -LiteralPath $f.FullName } catch { }
                 $state = if (-not $readable) { 'unreadable (access denied)' } elseif ($keyLines.Count -gt 0) { "populated ($($keyLines.Count) key line(s))" } else { 'empty/comments-only' }
                 $null = $ra.Add([pscustomobject]@{
                     Type = 'SSH authorized_keys'; Name = $f.Name; State = $state; Path = $f.FullName
@@ -7351,18 +7418,32 @@ function Import-CaseCsv {
     if ($Name -notmatch '\.csv$') { $Name = "$Name.csv" }
     $f = Join-Path $CsvDir $Name
     if (-not (Test-Path -LiteralPath $f)) { $f = Join-Path $CsvDir (Get-CaseCsvPath $Name) }
+    if ($null -eq $script:CsvCache) { $script:CsvCache = @{} }
+    # Batch 3: memoize parses per file+stamp - 377 call sites re-read the same CSVs
+    # (security_proc_events 16x, security_auth_events 12x). The stamp (mtime+length) makes an
+    # external overwrite self-invalidating; Save-Rows explicitly removes its own key.
     # v2.65: -LiteralPath (case paths can carry [ ] wildcard chars) and the whole read inside
     # the try - a file locked by another process yields @(), it never kills the caller.
     # Asymmetry with Test-CaseCsv is intentional (see there). A Save-Rows failure marker
     # ("FAILED: <reason>", whole file) is not a parseable CSV: return @() and warn honestly.
     try {
         if (Test-Path -LiteralPath $f) {
+            $fi = Get-Item -LiteralPath $f -ErrorAction Stop
+            $ck = ([IO.Path]::GetFullPath($f)).ToLowerInvariant()
+            $stamp = "$($fi.LastWriteTimeUtc.Ticks)|$($fi.Length)"
+            $hit = $script:CsvCache[$ck]
+            if ($hit -and $hit.Stamp -eq $stamp) { return $hit.Rows }
             $first = Get-Content -LiteralPath $f -First 1
             if ("$first" -match '^FAILED:') {
                 Write-CaseLog ("    csv\{0}: artifact FAILED to save during collection - {1}" -f $Name, ("$first" -replace '^(?i)FAILED:\s*', '')) 'DarkYellow'
                 return @()
             }
-            if ("$first" -notmatch '^#') { return @(Import-Csv -LiteralPath $f) }
+            if ("$first" -notmatch '^#') {
+                $rows = @(Import-Csv -LiteralPath $f)
+                $script:CsvCache[$ck] = @{ Stamp = $stamp; Rows = $rows }
+                return $rows
+            }
+            $script:CsvCache[$ck] = @{ Stamp = $stamp; Rows = @() }
         }
     } catch { return @() }
     return @()
@@ -7383,11 +7464,11 @@ function Get-CleanCheckSummary {
     # Sigma: total events vs critical/high (same dedupe + self-noise filter as the verdict/report)
     if ($null -ne $HayRows) { $hay = @($HayRows) } else { $hay = @(Import-CaseCsv 'hayabusa_timeline') }
     if ($hay.Count -gt 0) {
-        if (Get-Command Remove-SigmaDuplicateEvents -ErrorAction SilentlyContinue) {
-            $hay = @(Remove-SigmaDuplicateEvents $hay | Where-Object { -not (Test-SigmaSelfNoise $_) })
-        }
+        # Batch 4: direct calls (was Get-Command-guarded) - a missing helper must fail loudly,
+        # not silently skip dedupe/noise and diverge from the verdict.
+        $hay = @(Remove-SigmaDuplicateEvents $hay | Where-Object { -not (Test-SigmaSelfNoise $_) })
         $flags = @($hay | Where-Object { "$($_.Level)" -match '^(crit|high)$' })
-        if (Get-Command Test-SigmaRoutineNoise -ErrorAction SilentlyContinue) { $flags = @($flags | Where-Object { -not (Test-SigmaRoutineNoise $_) }) }
+        $flags = @($flags | Where-Object { -not (Test-SigmaRoutineNoise $_) })
         if ($flags.Count -eq 0) { & $add 'Sigma rule scan' "$($hay.Count) events scanned, 0 critical/high detections" }
     }
     # YARA
@@ -7461,9 +7542,8 @@ function New-HtmlReport {
     # v2.63: supertimeline read ONCE here - glance/entity/master views below derive from $tlRows
     $tlRows = @(Import-CaseCsv 'supertimeline')
     # v2.55: dedupe events matched by multiple rules + drop self-noise (our own collection activity)
-    if (Get-Command Remove-SigmaDuplicateEvents -ErrorAction SilentlyContinue) {
-        $hayRows = @(Remove-SigmaDuplicateEvents $hayRows | Where-Object { -not (Test-SigmaSelfNoise $_) })
-    }
+    # Batch 4: direct calls (was Get-Command-guarded) so a missing helper fails loudly.
+    $hayRows = @(Remove-SigmaDuplicateEvents $hayRows | Where-Object { -not (Test-SigmaSelfNoise $_) })
     $execRows = @(Import-CaseCsv 'execution_timeline.csv')
     # v2.99: report-layer noise suppression - tools\sigma\suppress.txt lists rule titles that
     # drown the report (default: Credential Manager vault reads, which fire hundreds of times
@@ -7491,7 +7571,7 @@ function New-HtmlReport {
     # one row) - EID 5379 own-user vault reads + 4104 module-code bodies. Counted per rule and
     # shown as one line in the sigma section; ATT&CK + leads inherit the cleaned $hayRows.
     $routineFolds = @{}
-    if (Get-Command Test-SigmaRoutineNoise -ErrorAction SilentlyContinue -and $hayRows.Count -gt 0) {
+    if ($hayRows.Count -gt 0) {
         $kept = New-Object System.Collections.Generic.List[object]
         foreach ($h7 in $hayRows) {
             if (Test-SigmaRoutineNoise $h7) {
@@ -8197,7 +8277,8 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
     $tlBuckets = @()
     if (Get-Command Get-TimelineBuckets -ErrorAction SilentlyContinue) {   # harness extraction guard
         $tlFt = @($huntRows | ForEach-Object { "$($_.EvidenceTime)" } | Where-Object { $_ })
-        $tlBuckets = Get-TimelineBuckets -Times @($tlRows | ForEach-Object { "$($_.Timestamp)" }) -FindingTimes $tlFt
+        # @(): one bucket unrolls to a scalar pscustomobject and $tlBuckets[0] becomes null (Flash cases have one timestamp minute)
+        $tlBuckets = @(Get-TimelineBuckets -Times @($tlRows | ForEach-Object { "$($_.Timestamp)" }) -FindingTimes $tlFt)
     }
     if ($tlBuckets.Count -gt 0) {
         $tlMax = ($tlBuckets | ForEach-Object { $_.Count } | Measure-Object -Maximum).Maximum
@@ -8531,7 +8612,7 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
             $lvlClass = switch -Regex ("$($best.Level)") { 'crit' { 'crit'; break } 'high' { 'high'; break } 'med' { 'med'; break } default { 'info' } }
             $tacLbl = (@(Split-TagList $best.Tactic | ForEach-Object { Get-TacticLabel $_ }) -join ', ')
             $safeTech = "$($g.Tech)" -replace '[^A-Za-z0-9_]', ''
-            $null = $sb.AppendLine("<tr class='techrow' title='click to show/hide the matched events' onclick=""var r=document.getElementById('ev_$safeTech'); r.style.display=(r.style.display==='none'?'':'none');""><td><b>$($g.Tech)</b></td><td>$(ConvertTo-HtmlEsc $tacLbl)</td><td>$($g.Count)</td><td class='$lvlClass'>$(ConvertTo-HtmlEsc $best.Level)</td><td>$(ConvertTo-HtmlEsc $best.Rule)</td><td>$(ConvertTo-HtmlEsc $best.Last)</td></tr>")
+            $null = $sb.AppendLine("<tr class='techrow' title='click to show/hide the matched events' onclick=""var r=document.getElementById('ev_$safeTech'); r.style.display=(r.style.display==='none'?'':'none');""><td><b>$(ConvertTo-HtmlEsc $g.Tech)</b></td><td>$(ConvertTo-HtmlEsc $tacLbl)</td><td>$($g.Count)</td><td class='$lvlClass'>$(ConvertTo-HtmlEsc $best.Level)</td><td>$(ConvertTo-HtmlEsc $best.Rule)</td><td>$(ConvertTo-HtmlEsc $best.Last)</td></tr>")
             $null = $sb.AppendLine("<tr id='ev_$safeTech' style='display:none'><td colspan='6'><table>")
             $null = $sb.AppendLine("<tr><th>Time</th><th>Alert</th><th>Level</th></tr>")
             foreach ($e in (@($g.Group | Sort-Object { "$($_.Last)" } -Descending) | Select-Object -First 25)) {
@@ -8545,7 +8626,7 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
                 $null = $sb.AppendLine("<tr><td>$(ConvertTo-HtmlEsc $e.Last)</td><td>$alertCell</td><td class='$evCls'>$(ConvertTo-HtmlEsc $e.Level)</td></tr>")
             }
             $extra = $g.Count - [Math]::Min(25, $g.Count)
-            if ($extra -gt 0) { $null = $sb.AppendLine("<tr><td colspan='3' class='meta'>first 25 of $($g.Count) - all events: csv\hayabusa_timeline.csv (filter MitreTags = $($g.Tech)) | drill-downs below in the Sigma section</td></tr>") }
+            if ($extra -gt 0) { $null = $sb.AppendLine("<tr><td colspan='3' class='meta'>first 25 of $($g.Count) - all events: csv\hayabusa_timeline.csv (filter MitreTags = $(ConvertTo-HtmlEsc $g.Tech)) | drill-downs below in the Sigma section</td></tr>") }
             $null = $sb.AppendLine("</table></td></tr>")
         }
         $null = $sb.AppendLine("</table><div class='meta'>Click a technique row to expand the matched events. Source: csv\hayabusa_timeline.csv (MitreTactics/MitreTags). Reference: <a target='_blank' href='https://attack.mitre.org/techniques/enterprise/'>attack.mitre.org</a></div>")
@@ -8730,11 +8811,13 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
         }
         # v2.99: suppression transparency - every hidden rule shows as one counted line
         if ($sigmaSuppressed.Count -gt 0) {
-            $null = $sb.AppendLine("<div class='meta' style='margin-top:8px'>hidden as routine noise (tools\sigma\suppress.txt - delete a line to show the rule): " + ((@($sigmaSuppressed.GetEnumerator() | Sort-Object Value -Descending | ForEach-Object { "$($_.Key) - $($_.Value) event(s)" }) -join '; ')) + '. Full data: csv\logs\hayabusa_timeline.csv.</div>')
+            $supTxt = (@($sigmaSuppressed.GetEnumerator() | Sort-Object Value -Descending | ForEach-Object { "$($_.Key) - $($_.Value) event(s)" }) -join '; ')
+            $null = $sb.AppendLine("<div class='meta' style='margin-top:8px'>hidden as routine noise (tools\sigma\suppress.txt - delete a line to show the rule): " + (ConvertTo-HtmlEsc $supTxt) + '. Full data: csv\logs\hayabusa_timeline.csv.</div>')
         }
         # v5.7: shape-fold transparency - same honesty contract as suppress.txt above
         if ($routineFolds.Count -gt 0) {
-            $null = $sb.AppendLine("<div class='meta' style='margin-top:8px'>folded as routine shapes (v5.7 classifier - EID 5379 own-user vault reads, 4104 module-code bodies; delete nothing, tune in Ophira.ps1 Test-SigmaRoutineNoise): " + ((@($routineFolds.GetEnumerator() | Sort-Object Value -Descending | ForEach-Object { "$($_.Key) - $($_.Value) event(s)" }) -join '; ')) + '. Full data: csv\logs\hayabusa_timeline.csv.</div>')
+            $foldTxt = (@($routineFolds.GetEnumerator() | Sort-Object Value -Descending | ForEach-Object { "$($_.Key) - $($_.Value) event(s)" }) -join '; ')
+            $null = $sb.AppendLine("<div class='meta' style='margin-top:8px'>folded as routine shapes (v5.7 classifier - EID 5379 own-user vault reads, 4104 module-code bodies; delete nothing, tune in Ophira.ps1 Test-SigmaRoutineNoise): " + (ConvertTo-HtmlEsc $foldTxt) + '. Full data: csv\logs\hayabusa_timeline.csv.</div>')
         }
         if ($sbPrior -gt 0) {
             $sbNew = @($sbDiff | Where-Object { "$($_.Class)" -eq 'new' }).Count
@@ -8776,7 +8859,8 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
                 $baseTag = ''
                 $d6 = $sbByRule["$($g.Name)"]
                 if ($d6 -and "$($d6.Class)" -eq 'chronic' -and "$($lvl)" -notmatch '^(critical|high)$') { $baseTag = " <span class='meta'>chronic x$($d6.Hits) vs baseline (avg $($d6.PrevAvg)) - host-normal background</span>" }
-                $null = $sb.AppendLine("<details><summary><span class='$lvlClass'><b>$(ConvertTo-HtmlEsc $g.Name)</b></span> - $($g.Count) hit(s)$burstTag$baseTag$trunc6, max <span class='$lvlClass'>$(ConvertTo-HtmlEsc $lvl)</span> &nbsp;<span class='meta'>$(ConvertTo-CaseFileLink $csvFull $csvLink)</span></summary>") # v2.66: pointer was a bare span - same case-file link as the neighbors
+                $null = $sb.AppendLine("<details><summary><span class='$lvlClass'><b>$(ConvertTo-HtmlEsc $g.Name)</b></span> - $($g.Count) hit(s)$burstTag$baseTag$trunc6, max <span class='$lvlClass'>$(ConvertTo-HtmlEsc $lvl)</span></summary>")
+                $null = $sb.AppendLine("<div class='meta'>Per-rule CSV: $(ConvertTo-CaseFileLink $csvFull $csvLink)</div>") # v2.66: pointer was a bare span - same case-file link as the neighbors
                 if ($take -le 0) {
                     # v2.66 (B10): budget exhausted before this rule - filter/pager controls over
                     # an empty table would lie; summary + per-rule CSV pointer stay
@@ -9435,7 +9519,8 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
         Add-CapNote @($entR).Count 12 'entities_remotes' 'Remote endpoint cards'
         foreach ($rv in ($entR | Select-Object -First 12)) {
             $bCls = switch -Regex ("$($rv.Beacon)") { 'high' { 'crit'; break } 'medium' { 'med'; break } default { 'info' } }
-            $null = $sb.AppendLine("<details><summary><b>$(ConvertTo-HtmlEsc $rv.Remote)</b> $(New-VtLink $rv.Remote) - $(ConvertTo-HtmlEsc $rv.Connections) conn(s), beacon <span class='$bCls'>$(ConvertTo-HtmlEsc $rv.Beacon)</span></summary>")
+            $null = $sb.AppendLine("<details><summary><b>$(ConvertTo-HtmlEsc $rv.Remote)</b> - $(ConvertTo-HtmlEsc $rv.Connections) conn(s), beacon <span class='$bCls'>$(ConvertTo-HtmlEsc $rv.Beacon)</span></summary>")
+            if ("$($rv.Remote)") { $null = $sb.AppendLine("<div class='meta'>Lookup: $(New-VtLink $rv.Remote)</div>") }
             $null = $sb.AppendLine("<table><tr><th>Public</th><th>Talkers</th><th>Failed logons</th><th>RDP out</th></tr>")
             $null = $sb.AppendLine("<tr><td>$(ConvertTo-HtmlEsc $rv.Public)</td><td class='path'>$(ConvertTo-HtmlEsc $rv.Talkers)</td><td class='$(if ((ConvertTo-SafeInt $rv.FailedLogons) -gt 0) { 'crit' } else { 'info' })'>$(ConvertTo-HtmlEsc $rv.FailedLogons)</td><td>$(ConvertTo-HtmlEsc $rv.RdpOutCount)</td></tr></table>")
             # v2.88: remote trail - every timeline event tied to this endpoint (share access,
@@ -9491,7 +9576,7 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
             $s6Sent2 = if ($s6Sent -ge 1MB) { "$([math]::Round($s6Sent / 1MB, 1)) MB" } elseif ($s6Sent -ge 1024) { "$([math]::Round($s6Sent / 1KB, 0)) KB" } else { "$([math]::Round($s6Sent, 0)) B" }
             $s6Recv2 = if ($s6Recv -ge 1MB) { "$([math]::Round($s6Recv / 1MB, 1)) MB" } elseif ($s6Recv -ge 1024) { "$([math]::Round($s6Recv / 1KB, 0)) KB" } else { "$([math]::Round($s6Recv, 0)) B" }
             $s6Cls = if ($s6Frac -ge 80 -and $s6Sent -ge 1048576) { " class='med'" } else { '' }
-            $null = $sb.AppendLine("<tr><td class='path' title='$(ConvertTo-HtmlEsc "$($s6.Application)")'>$(ConvertTo-HtmlEsc $s6Leaf)</td><td>$s6Sent2</td><td>$s6Recv2</td><td$s6Cls>$s6Frac%</td><td>$($s6.Rounds)</td><td>$($s6.Users)</td></tr>")
+            $null = $sb.AppendLine("<tr><td class='path' title='$(ConvertTo-HtmlEsc "$($s6.Application)")'>$(ConvertTo-HtmlEsc $s6Leaf)</td><td>$s6Sent2</td><td>$s6Recv2</td><td$s6Cls>$s6Frac%</td><td>$($s6.Rounds)</td><td>$(ConvertTo-HtmlEsc $s6.Users)</td></tr>")
         }
         $null = $sb.AppendLine("</table><div class='meta'>Upload-heavy is normal for backup/sync tools - judge by path and the verdict doors. Source: csv\$(Get-CaseCsvPath 'srum_app_totals')</div>")
     }
@@ -10681,6 +10766,7 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
 
     # shared client-side helpers: click-to-copy / double-click-expand + per-rule Sigma browsers
     $ruleJsText = ('{' + ($ruleJs -join ',') + '}') -replace '<', '\u003c'
+    $ruleJsText = $ruleJsText.Replace([string][char]0x2028, '\u2028').Replace([string][char]0x2029, '\u2029')
     $null = $sb.AppendLine("<div id='copied'></div>")
     $null = $sb.AppendLine(@"
       <script>
@@ -10862,7 +10948,7 @@ a[name]{scroll-margin-top:66px}html{overflow-x:clip}[data-theme=light] .nav a.ac
     $null = $sb.AppendLine("<div class='foot'>Generated $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm')) UTC by Ophira v$ScriptVersion - all verdicts are correlation heuristics; verify against raw CSV/evtx evidence before acting.</div>") # v2.66 (B13): same stamp dialect as the banner; ToUniversalTime so the UTC label is true
     $null = $sb.AppendLine("</body></html>")
     $reportPath = Join-Path $CaseDir 'report.html'
-    $sb.ToString() | Set-Content -LiteralPath $reportPath -Encoding UTF8
+    [IO.File]::WriteAllText($reportPath, $sb.ToString(), (New-Object System.Text.UTF8Encoding($false)))
     Write-CaseLog "    report: $reportPath" 'Cyan'
     return $reportPath
 }
@@ -12509,41 +12595,44 @@ function New-IocHits {
     $iocs = Get-IocList
     if (-not $iocs) { return }
     $feedOf = { param($k) $f = $iocs.Feed[$k]; if ($f) { $f } else { 'iocs.txt' } }
-    $dns = @()
+    $dns = New-Object System.Collections.Generic.List[object]
     foreach ($r in (Import-CaseCsv 'sysmon_dns')) {
         $q = "$($r.QueryName)".ToLower()
         if (-not $q) { continue }
         foreach ($k in $iocs.Domains.Keys) {
             if ($q -eq $k -or $q.EndsWith(".$k")) {
-                $dns += [pscustomobject]@{ Indicator = $k; Feed = (& $feedOf $k); Query = $q; Process = "$($r.Image)"; Resolved = "$($r.QueryResults)"; Match = 'dns-query' }
+                $null = $dns.Add([pscustomobject]@{ Indicator = $k; Feed = (& $feedOf $k); Query = $q; Process = "$($r.Image)"; Resolved = "$($r.QueryResults)"; Match = 'dns-query' })
                 break
             }
         }
     }
+    $dns = $dns.ToArray()
     Save-Rows -Name 'ioc_hits_dns' -Rows $dns
     if (@($dns).Count -gt 0) { Write-CaseLog "    DNS IOC HITS: $(@($dns).Count) query/queries to known-bad domain(s) -> csv\ioc_hits_dns.csv" 'Red' }
-    $net = @()
+    $net = New-Object System.Collections.Generic.List[object]
     foreach ($r in (Import-CaseCsv 'sysmon_network')) {
         $ip = "$($r.DestIp)"
         if (-not $ip -or -not $iocs.Ips.ContainsKey($ip)) { continue }
-        $net += [pscustomobject]@{ Indicator = $ip; Feed = (& $feedOf $ip); RemoteIp = $ip; Port = "$($r.DestPort)"; Process = "$($r.Image)"; Match = 'network-connection' }
+        $null = $net.Add([pscustomobject]@{ Indicator = $ip; Feed = (& $feedOf $ip); RemoteIp = $ip; Port = "$($r.DestPort)"; Process = "$($r.Image)"; Match = 'network-connection' })
     }
+    $net = $net.ToArray()
     Save-Rows -Name 'ioc_hits_network' -Rows $net
     if (@($net).Count -gt 0) { Write-CaseLog "    NETWORK IOC HITS: $(@($net).Count) connection(s) to known-bad IP(s) -> csv\ioc_hits_network.csv" 'Red' }
-    $mft = @()
+    $mft = New-Object System.Collections.Generic.List[object]
     if ($iocs.Names.Count -gt 0) {
         foreach ($r in (Import-CaseCsv 'mft_recent')) {
             $nm = "$($r.Name)".ToLower()
             if (-not $nm -or -not $iocs.Names.ContainsKey($nm)) { continue }
-            $mft += [pscustomobject]@{ Indicator = $nm; Feed = (& $feedOf $nm); Path = "$($r.Path)"; Created = "$($r.Created)"; Match = 'mft-filename' }
+            $null = $mft.Add([pscustomobject]@{ Indicator = $nm; Feed = (& $feedOf $nm); Path = "$($r.Path)"; Created = "$($r.Created)"; Match = 'mft-filename' })
         }
     }
+    $mft = $mft.ToArray()
     Save-Rows -Name 'ioc_hits_mft' -Rows $mft
     if (@($mft).Count -gt 0) { Write-CaseLog "    FILENAME IOC HITS: $($mft.Count) known-bad filename(s) on disk -> csv\ioc_hits_mft.csv" 'Red' }
     # v2.49: feed hashes x execution history (process_hashes) - a hash from a previous case
     # (ioc_export feedback loop) or an external feed hits any host where that exact binary
     # ever executed, even if the file is gone
-    $hh = @()
+    $hh = New-Object System.Collections.Generic.List[object]
     if ($iocs.Hashes.Count -gt 0) {
         foreach ($r in (Import-CaseCsv 'process_hashes')) {
             $hit = ''
@@ -12555,9 +12644,10 @@ function New-IocHits {
                 }
             }
             if (-not $hit) { continue }
-            $hh += [pscustomobject]@{ Indicator = $hit; Feed = (& $feedOf $hit); Path = "$($r.Path)"; Process = "$($r.Name)"; Hash = $hit; Match = 'execution-hash' }
+            $null = $hh.Add([pscustomobject]@{ Indicator = $hit; Feed = (& $feedOf $hit); Path = "$($r.Path)"; Process = "$($r.Name)"; Hash = $hit; Match = 'execution-hash' })
         }
     }
+    $hh = $hh.ToArray()
     Save-Rows -Name 'ioc_hits_hash' -Rows $hh
     if (@($hh).Count -gt 0) { Write-CaseLog "    HASH IOC HITS: $($hh.Count) known-bad binary hash(es) in execution history -> csv\ioc_hits_hash.csv" 'Red' }
 }
@@ -12635,7 +12725,7 @@ function New-CaseIocExport {
                 })
             }
             $bundle = [ordered]@{ type = 'bundle'; id = "bundle--$([guid]::NewGuid())"; objects = $objects.ToArray() }
-            $bundle | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $an 'ioc_export_stix.json') -Encoding UTF8
+            [IO.File]::WriteAllText((Join-Path $an 'ioc_export_stix.json'), ($bundle | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
             Write-CaseLog "      STIX 2.1 bundle -> raw\analysis\ioc_export_stix.json (import into MISP/OpenCTI)" 'Gray'
         } catch { }
         Write-CaseLog "    case IOC export: $($out.Count) indicator(s) -> csv\ioc_export.csv + raw\analysis\ioc_export.txt" 'Yellow'
@@ -15273,7 +15363,7 @@ function New-SiemExport {
     }
     if ($lines.Count -eq 0) { return }
     $out = Join-Path $CaseDir 'siem_export.ndjson'
-    $lines | Set-Content -LiteralPath $out -Encoding UTF8
+    [IO.File]::WriteAllLines($out, $lines.ToArray(), (New-Object System.Text.UTF8Encoding($false)))
     Write-CaseLog "    siem export: $($lines.Count) records -> siem_export.ndjson" 'DarkGray'
 }
 
@@ -15332,7 +15422,7 @@ function New-AttackLayer {
         techniques  = $techniques
         layout      = @{ layout = 'side'; aggregateFunction = 'sum' }
     }
-    $layer | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $CaseDir 'attack_layer.json') -Encoding UTF8
+    [IO.File]::WriteAllText((Join-Path $CaseDir 'attack_layer.json'), ($layer | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
     Write-CaseLog "    ATT&CK Navigator layer: $($tech.Count) techniques -> attack_layer.json" 'DarkGray'
 }
 
@@ -15471,14 +15561,10 @@ function Get-CompromiseVerdict {
     $yara = Import-CaseCsv 'yara_hits'
     $hay = Import-CaseCsv 'hayabusa_timeline'
     # v2.55: same dedupe + self-noise filter as the report so verdict and report agree
-    if (Get-Command Remove-SigmaDuplicateEvents -ErrorAction SilentlyContinue) {
-        $hay = @(Remove-SigmaDuplicateEvents $hay | Where-Object { -not (Test-SigmaSelfNoise $_) })
-        # v5.7: shape-based routine fold - same filter the report applies, so verdict and
-        # report agree (module-code 4104 storms and own-user vault reads carry no signal)
-        if (Get-Command Test-SigmaRoutineNoise -ErrorAction SilentlyContinue) {
-            $hay = @($hay | Where-Object { -not (Test-SigmaRoutineNoise $_) })
-        }
-    }
+    # Batch 4: direct calls (was Get-Command-guarded) - missing helpers must fail loudly,
+    # not let verdict and report silently apply different Sigma filters.
+    $hay = @(Remove-SigmaDuplicateEvents $hay | Where-Object { -not (Test-SigmaSelfNoise $_) })
+    $hay = @($hay | Where-Object { -not (Test-SigmaRoutineNoise $_) })
     $proc = Import-CaseCsv 'flash_process_scored'
     $def = Import-CaseCsv 'defender_threats'
     $gaps = Import-CaseCsv 'logging_gaps'
@@ -15508,9 +15594,10 @@ function Get-CompromiseVerdict {
         if ($script:Verbosity -ge 2) { Write-CaseLog $Msg 'DarkGray' }
         else { try { Add-Content -LiteralPath $CaseLog -Value ("[{0}] {1}" -f (Get-Date -Format 'HH:mm:ss'), $Msg) -Encoding UTF8 } catch { } }
     }
-    function Add-Signal([string]$name, [int]$floor, [int]$count, [string]$detail) {
+    function Add-Signal([string]$name, [int]$floor, [int]$count, [string]$detail, [string]$family = '') {
         if ($count -gt 0) {
-            $signals.Add([pscustomobject]@{ Signal = $name; Weight = $floor; Count = $count; Detail = $detail })
+            if (-not $family) { $family = $name }
+            $signals.Add([pscustomobject]@{ Signal = $name; Weight = $floor; Count = $count; Detail = $detail; Family = $family })
             $vMsg = "verdict signal: $name (floor $floor x $count) - $("$detail" -replace '\s+', ' ')".Trim()
             if ($vMsg.Length -gt 180) { $vMsg = $vMsg.Substring(0, 177) + '...' }
             & $logQ $vMsg
@@ -15617,11 +15704,11 @@ function Get-CompromiseVerdict {
     # nothing, so this floor-2 signal had silently never fired on any case
     $credMed = @($credSweep | Where-Object { "$($_.Risk)" -match '(?i)^high$' })
 
-    Add-Signal 'IOC hit - historical execution (amcache SHA1)' 4 @($iocAmc).Count "near-certain true positive evidence"
-    Add-Signal 'YARA hit - high/critical rule' 4 $yaraHi (($yara | Where-Object { "$($_.Severity)" -match '^(high|critical)$' } | Select-Object -First 3 | ForEach-Object { $_.Rule }) -join '; ')
-    Add-Signal 'C2 beaconing - highly regular callbacks' 3 $beaconHi (($beacons | Where-Object { "$($_.Severity)" -match '^high$' } | Select-Object -First 3 | ForEach-Object { "$($_.Process) -> $($_.RemoteIp):$($_.Port) every ~$($_.MedianIntervalSec)s" }) -join '; ')
-    Add-Signal 'C2 DNS beaconing - highly regular domain queries' 3 $dnsHi (($dnsBeacons | Where-Object { "$($_.Severity)" -match '^high$' } | Select-Object -First 3 | ForEach-Object { "$($_.Process) -> $($_.Domain) every ~$($_.MedianIntervalSec)s" }) -join '; ')
-    Add-Signal 'Known-malicious driver on disk (LOLDrivers)' 2 $lolMal (($lol | Where-Object { $_.Status -eq 'malicious' } | Select-Object -First 3 | ForEach-Object { "$($_.Name): $($_.Path)" }) -join '; ')
+    Add-Signal 'IOC hit - historical execution (amcache SHA1)' 4 @($iocAmc).Count "near-certain true positive evidence" 'IOC'
+    Add-Signal 'YARA hit - high/critical rule' 4 $yaraHi (($yara | Where-Object { "$($_.Severity)" -match '^(high|critical)$' } | Select-Object -First 3 | ForEach-Object { $_.Rule }) -join '; ') 'YARA'
+    Add-Signal 'C2 beaconing - highly regular callbacks' 3 $beaconHi (($beacons | Where-Object { "$($_.Severity)" -match '^high$' } | Select-Object -First 3 | ForEach-Object { "$($_.Process) -> $($_.RemoteIp):$($_.Port) every ~$($_.MedianIntervalSec)s" }) -join '; ') 'C2 beacon'
+    Add-Signal 'C2 DNS beaconing - highly regular domain queries' 3 $dnsHi (($dnsBeacons | Where-Object { "$($_.Severity)" -match '^high$' } | Select-Object -First 3 | ForEach-Object { "$($_.Process) -> $($_.Domain) every ~$($_.MedianIntervalSec)s" }) -join '; ') 'C2 beacon'
+    Add-Signal 'Known-malicious driver on disk (LOLDrivers)' 2 $lolMal (($lol | Where-Object { $_.Status -eq 'malicious' } | Select-Object -First 3 | ForEach-Object { "$($_.Name): $($_.Path)" }) -join '; ') 'LOLDrivers'
     # v7.0: attack chains - multiple flagged steps forming one entity timeline (floor 3 when
     # the chain scored 3 = >= 3 sources AND >= 2 distinct seed rules; floor 2 otherwise -
     # one rule + ambient telemetry never escalates the verdict, v7.0 review fix)
@@ -15631,37 +15718,37 @@ function Get-CompromiseVerdict {
     # on any busy host (70 score-2 chains on the reference workstation) - only 3+ distinct
     # chains carry corroborating weight; the chains stay fully visible in the report.
     $chain2N = if (@($chain2 | Group-Object ChainId).Count -ge 3) { $chain2.Count } else { 0 }
-    Add-Signal 'Correlated attack chain (multi-step entity timeline)' 3 $chain3.Count (($chain3 | Group-Object ChainId | Select-Object -First 3 | ForEach-Object { "$($_.Group[0].Entity): $($_.Count) step(s)" }) -join '; ')
-    Add-Signal 'Correlated attack chain (multi-step entity timeline)' 2 $chain2N (($chain2 | Group-Object ChainId | Select-Object -First 3 | ForEach-Object { "$($_.Group[0].Entity): $($_.Count) step(s)" }) -join '; ')
-    Add-Signal 'Security posture gaps' 1 @($postureBad).Count (($postureBad | ForEach-Object { "$($_.Check): $($_.Detail)" }) -join '; ') # v2.64: was $_.Setting - that column never existed, the detail lost the check name
-    Add-Signal 'Credential material exposure' 2 @($credMed).Count (($credMed | Select-Object -First 3 | ForEach-Object { "$($_.Item): $($_.Detail)" }) -join '; ')
+    Add-Signal 'Correlated attack chain (multi-step entity timeline)' 3 $chain3.Count (($chain3 | Group-Object ChainId | Select-Object -First 3 | ForEach-Object { "$($_.Group[0].Entity): $($_.Count) step(s)" }) -join '; ') 'Attack chain'
+    Add-Signal 'Correlated attack chain (multi-step entity timeline)' 2 $chain2N (($chain2 | Group-Object ChainId | Select-Object -First 3 | ForEach-Object { "$($_.Group[0].Entity): $($_.Count) step(s)" }) -join '; ') 'Attack chain'
+    Add-Signal 'Security posture gaps' 1 @($postureBad).Count (($postureBad | ForEach-Object { "$($_.Check): $($_.Detail)" }) -join '; ') 'Posture' # v2.64: was $_.Setting - that column never existed, the detail lost the check name
+    Add-Signal 'Credential material exposure' 2 @($credMed).Count (($credMed | Select-Object -First 3 | ForEach-Object { "$($_.Item): $($_.Detail)" }) -join '; ') 'Credential exposure'
     # v2.70: the name reports WHICH fired - "Hunt techniques (N fired)" where N is the count of
     # DISTINCT rules in the (unchanged) $huntHi input - and the detail dedupes rule names with
     # per-rule counts (count desc, name asc), capped at 3 with a '+N more' suffix (Defender shape).
     # Count stays total events (verdict Count contract unchanged); zero findings still add nothing.
     $huntHiRules = @($huntHi | Group-Object Rule | Sort-Object @{Expression = 'Count'; Descending = $true }, Name)
-    Add-Signal "Hunt techniques ($($huntHiRules.Count) fired)" 2 $huntHi.Count ((($huntHiRules | Select-Object -First 3 | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join '; ') + $(if ($huntHiRules.Count -gt 3) { "; +$($huntHiRules.Count - 3) more" }))
-    Add-Signal 'Ransomware-like mass file modification (USN journal)' 3 $usnBurstN ((($usnBursts | Select-Object -First 3 | ForEach-Object { "$($_.WindowStart): $($_.WriteEvents) writes / $($_.DistinctFiles) files" }) -join '; ') + $(if ($rExt) { " - RANSOM EXTENSIONS: $rExt" }))
-    Add-Signal 'Uncommon persistence mechanism (IFEO/AppInit/Winlogon/netsh/LSA)' 2 $asepHotN (($asep | Where-Object { $_.Flags -match 'user-path|nondefault' -and "$($_.Category)" -notmatch 'ComHijack|StartupApproved' } | Select-Object -First 3 | ForEach-Object { "$($_.Category): $($_.Name) = $($_.Value)" }) -join '; ')
-    Add-Signal 'Memory malfind indicators (injected code regions)' 2 @($memMf).Count (($memMf | Select-Object -First 3 | ForEach-Object { "$($_.Process)($($_.PID))" }) -join '; ')
-    Add-Signal 'IOC domain observed in browser history' 2 @($browserIoc).Count (($browserIoc | Select-Object -First 3 | ForEach-Object { $_.Indicator }) -join '; ')
+    Add-Signal "Hunt techniques ($($huntHiRules.Count) fired)" 2 $huntHi.Count ((($huntHiRules | Select-Object -First 3 | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join '; ') + $(if ($huntHiRules.Count -gt 3) { "; +$($huntHiRules.Count - 3) more" })) 'Hunt'
+    Add-Signal 'Ransomware-like mass file modification (USN journal)' 3 $usnBurstN ((($usnBursts | Select-Object -First 3 | ForEach-Object { "$($_.WindowStart): $($_.WriteEvents) writes / $($_.DistinctFiles) files" }) -join '; ') + $(if ($rExt) { " - RANSOM EXTENSIONS: $rExt" })) 'USN burst'
+    Add-Signal 'Uncommon persistence mechanism (IFEO/AppInit/Winlogon/netsh/LSA)' 2 $asepHotN (($asep | Where-Object { $_.Flags -match 'user-path|nondefault' -and "$($_.Category)" -notmatch 'ComHijack|StartupApproved' } | Select-Object -First 3 | ForEach-Object { "$($_.Category): $($_.Name) = $($_.Value)" }) -join '; ') 'ASEP'
+    Add-Signal 'Memory malfind indicators (injected code regions)' 2 @($memMf).Count (($memMf | Select-Object -First 3 | ForEach-Object { "$($_.Process)($($_.PID))" }) -join '; ') 'Memory injection'
+    Add-Signal 'IOC domain observed in browser history' 2 @($browserIoc).Count (($browserIoc | Select-Object -First 3 | ForEach-Object { $_.Indicator }) -join '; ') 'IOC'
     $dnsIoc = @(Import-CaseCsv 'ioc_hits_dns')
     $netIoc = @(Import-CaseCsv 'ioc_hits_network')
-    Add-Signal 'IOC hit - known-bad DNS query / historical connection' 2 ($dnsIoc.Count + $netIoc.Count) ((@($dnsIoc | Select-Object -First 3 | ForEach-Object { $_.Query }) + @($netIoc | Select-Object -First 2 | ForEach-Object { $_.RemoteIp })) -join '; ')
+    Add-Signal 'IOC hit - known-bad DNS query / historical connection' 2 ($dnsIoc.Count + $netIoc.Count) ((@($dnsIoc | Select-Object -First 3 | ForEach-Object { $_.Query }) + @($netIoc | Select-Object -First 2 | ForEach-Object { $_.RemoteIp })) -join '; ') 'IOC'
     $mftIoc = @(Import-CaseCsv 'ioc_hits_mft')
-    Add-Signal 'IOC hit - known-bad filename on disk ($MFT)' 2 @($mftIoc).Count (($mftIoc | Select-Object -First 3 | ForEach-Object { $_.Path }) -join '; ')
+    Add-Signal 'IOC hit - known-bad filename on disk ($MFT)' 2 @($mftIoc).Count (($mftIoc | Select-Object -First 3 | ForEach-Object { $_.Path }) -join '; ') 'IOC'
     $hashIoc = @(Import-CaseCsv 'ioc_hits_hash')
-    Add-Signal 'IOC hit - known-bad binary hash in execution history' 2 @($hashIoc).Count (($hashIoc | Select-Object -First 3 | ForEach-Object { "$($_.Process) ($($_.Path))" }) -join '; ')
-    Add-Signal 'IOC hit - live system' 3 @($iocLive).Count (($iocLive | Select-Object -First 3 | ForEach-Object { $_.Indicator }) -join '; ')
-    Add-Signal 'Sigma detection - critical' $critFloor $hayCrit.Count (($hayCrit | Select-Object -First 3 | ForEach-Object { $_.RuleTitle }) -join '; ')
-    Add-Signal 'YARA hit - medium rule' 2 $yaraMed (($yara | Where-Object { "$($_.Severity)" -match '^medium$' } | Select-Object -First 3 | ForEach-Object { $_.Rule }) -join '; ')
-    Add-Signal 'C2 beaconing - periodic callbacks' 2 $beaconMed (($beacons | Where-Object { "$($_.Severity)" -match '^medium$' } | Select-Object -First 3 | ForEach-Object { "$($_.Process) -> $($_.RemoteIp) every ~$($_.MedianIntervalSec)s" }) -join '; ')
-    Add-Signal 'C2 DNS beaconing - periodic domain queries' 2 $dnsMed (($dnsBeacons | Where-Object { "$($_.Severity)" -match '^medium$' } | Select-Object -First 3 | ForEach-Object { "$($_.Process) -> $($_.Domain) every ~$($_.MedianIntervalSec)s" }) -join '; ')
-    Add-Signal 'Sigma detection - high' $highFloor $hayHigh.Count "$($hayHigh.Count) events from $hayHighRules distinct rules$(if ($highFloor -eq 0 -and $hayHigh.Count -gt 0) { ' - single-rule storm carries no verdict weight (see -Mode Tune)' })"
+    Add-Signal 'IOC hit - known-bad binary hash in execution history' 2 @($hashIoc).Count (($hashIoc | Select-Object -First 3 | ForEach-Object { "$($_.Process) ($($_.Path))" }) -join '; ') 'IOC'
+    Add-Signal 'IOC hit - live system' 3 @($iocLive).Count (($iocLive | Select-Object -First 3 | ForEach-Object { $_.Indicator }) -join '; ') 'IOC'
+    Add-Signal 'Sigma detection - critical' $critFloor $hayCrit.Count (($hayCrit | Select-Object -First 3 | ForEach-Object { $_.RuleTitle }) -join '; ') 'Sigma'
+    Add-Signal 'YARA hit - medium rule' 2 $yaraMed (($yara | Where-Object { "$($_.Severity)" -match '^medium$' } | Select-Object -First 3 | ForEach-Object { $_.Rule }) -join '; ') 'YARA'
+    Add-Signal 'C2 beaconing - periodic callbacks' 2 $beaconMed (($beacons | Where-Object { "$($_.Severity)" -match '^medium$' } | Select-Object -First 3 | ForEach-Object { "$($_.Process) -> $($_.RemoteIp) every ~$($_.MedianIntervalSec)s" }) -join '; ') 'C2 beacon'
+    Add-Signal 'C2 DNS beaconing - periodic domain queries' 2 $dnsMed (($dnsBeacons | Where-Object { "$($_.Severity)" -match '^medium$' } | Select-Object -First 3 | ForEach-Object { "$($_.Process) -> $($_.Domain) every ~$($_.MedianIntervalSec)s" }) -join '; ') 'C2 beacon'
+    Add-Signal 'Sigma detection - high' $highFloor $hayHigh.Count "$($hayHigh.Count) events from $hayHighRules distinct rules$(if ($highFloor -eq 0 -and $hayHigh.Count -gt 0) { ' - single-rule storm carries no verdict weight (see -Mode Tune)' })" 'Sigma'
     # v2.55: volume signal - a single med/low rule with >=100 deduped events is a storm worth
     # naming (usually admin automation, sometimes real). Floor 0 = visible, no verdict weight.
     $hayStorm = @($hay | Group-Object RuleTitle | Where-Object { $_.Count -ge 100 -and @($_.Group | Where-Object { (Get-LvlRank "$($_.Level)") -le 2 } | Select-Object -First 1) } | Sort-Object Count -Descending)
-    Add-Signal 'Sigma volume signal' 0 @($hayStorm).Count (($hayStorm | Select-Object -First 3 | ForEach-Object { "$($_.Name) ($($_.Count) events - review sample, then tune if benign)" }) -join '; ')
+    Add-Signal 'Sigma volume signal' 0 @($hayStorm).Count (($hayStorm | Select-Object -First 3 | ForEach-Object { "$($_.Name) ($($_.Count) events - review sample, then tune if benign)" }) -join '; ') 'Sigma'
     # v2.64: score honesty for the HIGH signal. The correlation score needs 8+ before a HIGH
     # verdict carries weight 2 alone; a sub-8 HIGH (observed: score 6 on a signed-by-nobody proxy
     # client - unsigned + one public connection) only counts when the SAME verdict pass
@@ -15678,7 +15765,7 @@ function Get-CompromiseVerdict {
     $procHighDetail = (@($procHighStrong | Select-Object -First 3 | ForEach-Object { $_.Name }) -join '; ')
     if ($procCorroborated) { $procHighDetail = (@($procHighRows | Select-Object -First 3 | ForEach-Object { $_.Name }) -join '; ') }
     elseif ($procHighWeak.Count -gt 0) { if ($procHighDetail) { $procHighDetail += '; ' }; $procHighDetail += "$($procHighWeak.Count) sub-score-8 HIGH demoted - no corroboration (YARA/IOC/beacon/Sigma/hunt)" }
-    Add-Signal 'Process anomaly verdict HIGH' $procHighFloor $procHighCount $procHighDetail
+    Add-Signal 'Process anomaly verdict HIGH' $procHighFloor $procHighCount $procHighDetail 'Process score'
     # v2.60 FP fix: weight honesty for Defender detections. The live catalog is current, and
     # 1116 history inside the log window is fresh - both keep weight 2. Only explicitly-tagged
     # evtx-history (v2.55+ merge) outside the window drops to weight 1 report-only, so an old
@@ -15731,17 +15818,17 @@ function Get-CompromiseVerdict {
             if ($ts) { $d = Get-InvariantDate $ts; if ($d -ne [datetime]::MinValue) { $ts = $d.ToString('yyyy-MM-dd HH:mm') } }
             "$($_.ThreatName)".Trim() + "$(if ("$($_.SeverityID)") { ' (sev ' + $_.SeverityID + ')' })$(if ($ts) { " @ $ts" })"
         }) -join '; ') + $(if ($named.Count -gt 3) { "; +$($named.Count - 3) more" })) }
-    Add-Signal 'Defender detection - active or in log window' 2 $defFresh.Count (& $defDetail $defFresh)
-    Add-Signal 'Defender detection - stale history (resolved / outside log window)' 1 $defStale.Count (& $defDetail $defStale)
-    Add-Signal 'Security tooling tampering / log clearing' 2 $gapTamper "log cleared or security service stopped"
-    Add-Signal 'Hidden scheduled task (TaskCache SD stripped)' 3 $tcHidden.Count (($tcHidden | Select-Object -First 3 | ForEach-Object { "Tasks\$($_.Guid)" }) -join '; ')
-    Add-Signal 'ntds.dit accessed - non-backup pattern (ESENT 325/326)' 3 $ntdsTheft.Count (($ntdsTheft | Select-Object -First 2 | ForEach-Object { "$($_.Time)" }) -join '; ')
-    Add-Signal 'ntds.dit accessed - backup pattern (verify schedule)' 0 $ntdsBackup.Count "ESENT events matching backup engines - confirm the backup window covers them"
+    Add-Signal 'Defender detection - active or in log window' 2 $defFresh.Count (& $defDetail $defFresh) 'Defender'
+    Add-Signal 'Defender detection - stale history (resolved / outside log window)' 1 $defStale.Count (& $defDetail $defStale) 'Defender'
+    Add-Signal 'Security tooling tampering / log clearing' 2 $gapTamper "log cleared or security service stopped" 'Log tamper'
+    Add-Signal 'Hidden scheduled task (TaskCache SD stripped)' 3 $tcHidden.Count (($tcHidden | Select-Object -First 3 | ForEach-Object { "Tasks\$($_.Guid)" }) -join '; ') 'TaskCache'
+    Add-Signal 'ntds.dit accessed - non-backup pattern (ESENT 325/326)' 3 $ntdsTheft.Count (($ntdsTheft | Select-Object -First 2 | ForEach-Object { "$($_.Time)" }) -join '; ') 'NTDS access'
+    Add-Signal 'ntds.dit accessed - backup pattern (verify schedule)' 0 $ntdsBackup.Count "ESENT events matching backup engines - confirm the backup window covers them" 'NTDS access'
     # v2.85 (R51): recon tool bursts - 4-5 distinct tools = suspicious, 6+ = strong
     $r51Big = @($reconSessions | Where-Object { $tcV = 0; try { $tcV = [int]$_.ToolCount } catch { }; $tcV -ge 6 })
     $r51Med = @($reconSessions | Where-Object { $tcV = 0; try { $tcV = [int]$_.ToolCount } catch { }; $tcV -ge 4 -and $tcV -lt 6 })
-    Add-Signal 'Recon tool burst - 6+ distinct discovery tools in one session' 3 $r51Big.Count (($r51Big | Select-Object -First 2 | ForEach-Object { "$($_.StartUTC) ($($_.Tools))" }) -join '; ')
-    Add-Signal 'Recon tool burst - 4-5 distinct discovery tools in one session' 2 $r51Med.Count (($r51Med | Select-Object -First 2 | ForEach-Object { "$($_.StartUTC) ($($_.Tools))" }) -join '; ')
+    Add-Signal 'Recon tool burst - 6+ distinct discovery tools in one session' 3 $r51Big.Count (($r51Big | Select-Object -First 2 | ForEach-Object { "$($_.StartUTC) ($($_.Tools))" }) -join '; ') 'Recon burst'
+    Add-Signal 'Recon tool burst - 4-5 distinct discovery tools in one session' 2 $r51Med.Count (($r51Med | Select-Object -First 2 | ForEach-Object { "$($_.StartUTC) ($($_.Tools))" }) -join '; ') 'Recon burst'
     # v4.1 (R56): bulk outbound traffic from user-path binaries - exfiltration shape
     $srumTot = @(Import-CaseCsv 'srum_app_totals')
     $r56Cand = @($srumTot | Where-Object {
@@ -15756,16 +15843,16 @@ function Get-CompromiseVerdict {
         if ($l6 -notmatch '\.exe$') { return $false }
         return ("$($_.Application)" -notmatch '(?i)\\windows\\')
     })
-    Add-Signal 'Upload-dominant egress (SRUM)' 2 $r56Cand.Count (($r56Cand | Select-Object -First 2 | ForEach-Object { try { Split-Path "$($_.Application)" -Leaf } catch { "$($_.Application)" } }) -join '; ')
-    Add-Signal 'Process anomaly verdict MEDIUM' 1 $procMed "unsigned/user-path binaries worth review"
-    Add-Signal 'Brute-force source(s) seen' 0 @($brute).Count "failed logon sources - check for follow-up success"
+    Add-Signal 'Upload-dominant egress (SRUM)' 2 $r56Cand.Count (($r56Cand | Select-Object -First 2 | ForEach-Object { try { Split-Path "$($_.Application)" -Leaf } catch { "$($_.Application)" } }) -join '; ') 'SRUM egress'
+    Add-Signal 'Process anomaly verdict MEDIUM' 1 $procMed "unsigned/user-path binaries worth review" 'Process score'
+    Add-Signal 'Brute-force source(s) seen' 0 @($brute).Count "failed logon sources - check for follow-up success" 'Brute force'
     # v5.8 lateral-movement doors
     $r57Detail = @()
     if ($r57N -gt 0) { $r57Detail = @(Import-CaseCsv 'system_new_services') | Where-Object { "$($_.Service)" -match '(?i)psexec|paexec|remcom|winexesvc' } | Select-Object -First 2 | ForEach-Object { "$($_.Service) -> $($_.Binary)" } }
-    Add-Signal 'PsExec-family service install (EID 7045)' 3 $r57N $r57Detail
-    Add-Signal 'Impacket/wmiexec execution signature (4688)' 3 $r58Hi @('wmiexec /Q /c or atexec temp-bat pattern in process creation events')
-    Add-Signal 'WMI-spawned shell (wmiprvse parent)' 2 $r58Wmi @('shell spawned by WMI service host - remote execution or tooling')
-    Add-Signal 'Remote privileged logon (T3 + 4672)' 2 $r59N @('network logon with elevated privileges - lateral movement candidate')
+    Add-Signal 'PsExec-family service install (EID 7045)' 3 $r57N $r57Detail 'Lateral movement'
+    Add-Signal 'Impacket/wmiexec execution signature (4688)' 3 $r58Hi @('wmiexec /Q /c or atexec temp-bat pattern in process creation events') 'Lateral movement'
+    Add-Signal 'WMI-spawned shell (wmiprvse parent)' 2 $r58Wmi @('shell spawned by WMI service host - remote execution or tooling') 'Lateral movement'
+    Add-Signal 'Remote privileged logon (T3 + 4672)' 2 $r59N @('network logon with elevated privileges - lateral movement candidate') 'Lateral movement'
     # v6.0 hands-on-keyboard door - typed paths are rare and deliberate; only
     # typed EXE/SCRIPT paths inside user-writable directories earn the signal
     $r60Typed = @()
@@ -15776,18 +15863,18 @@ function Get-CompromiseVerdict {
         if (-not $emb60) { continue }
         if (Test-IsUserWritablePath $emb60) { $r60Typed += $r60t }
     }
-    Add-Signal 'Hands-on-keyboard typed execution (RunMRU/TypedPaths)' 2 $r60Typed.Count (($r60Typed | Select-Object -First 2 | ForEach-Object { "$($_.Entry)" }) -join '; ')
+    Add-Signal 'Hands-on-keyboard typed execution (RunMRU/TypedPaths)' 2 $r60Typed.Count (($r60Typed | Select-Object -First 2 | ForEach-Object { "$($_.Entry)" }) -join '; ') 'Hands-on-keyboard'
     # v6.3 (R61) Audit-CVE door - CveEventWrite fired = the OS itself logged a known-vuln
     # exploitation attempt; same evidence class as a critical Sigma hit (floor 3)
     $r61Rows = @(Import-CaseCsv 'audit_cve')
-    Add-Signal 'Audit-CVE exploitation event (CveEventWrite)' 3 $r61Rows.Count (($r61Rows | Select-Object -First 2 | ForEach-Object { "$($_.TimeCreated)" }) -join '; ')
+    Add-Signal 'Audit-CVE exploitation event (CveEventWrite)' 3 $r61Rows.Count (($r61Rows | Select-Object -First 2 | ForEach-Object { "$($_.TimeCreated)" }) -join '; ') 'Audit-CVE'
     # v6.3 (R62) has no dedicated door - medium hunt findings ride the 'Hunt techniques' catch-all
     # v5.9 cross-artifact consistency door - AMCACHE-GAP only. The PREFETCH-GAP view is
     # report-only (59 benign gaps on a healthy box: installer payloads/AV scans/churn - see
     # New-ConsistencyCheck); amcache silence after an audited run is the rare, real shape.
     $consFlags = @(Import-CaseCsv 'consistency_flags')
     $consAg = @($consFlags | Where-Object { "$($_.Kind)" -eq 'AMCACHE-GAP' })
-    Add-Signal 'Execution-evidence inconsistency (amcache gap)' 2 $consAg.Count (($consAg | Select-Object -First 2 | ForEach-Object { try { Split-Path $_.Item -Leaf } catch { $_.Item } }) -join '; ')
+    Add-Signal 'Execution-evidence inconsistency (amcache gap)' 2 $consAg.Count (($consAg | Select-Object -First 2 | ForEach-Object { try { Split-Path $_.Item -Leaf } catch { $_.Item } }) -join '; ') 'Execution consistency'
 
     # coverage: weighted evidence sources actually collected
     $cov = New-Object System.Collections.Generic.List[object]
@@ -15879,8 +15966,13 @@ function Get-CompromiseVerdict {
     # verdict level
     $rank = 0
     foreach ($s in $signals) { if ($s.Weight -gt $rank) { $rank = $s.Weight } }
-    $distinctStrong = @($signals | Where-Object { $_.Weight -ge 2 }).Count
-    # v2.64: escalation to LIKELY needs >=3 distinct weight-2 signals when nothing weight-3+
+    # Batch 4: count distinct evidence FAMILIES, not signal rows - one IOC indicator seen on
+    # several surfaces (browser + DNS + MFT + hash) or TCP+DNS beaconing for one callback is
+    # one piece of evidence, not several corroborating findings. Attack chains are derived
+    # roll-ups of signals already counted here, so they stay report-visible but never add
+    # escalation weight on their own (a score-3 chain already sets rank 3 directly).
+    $distinctStrong = @($signals | Where-Object { $_.Weight -ge 2 -and "$($_.Family)" -ne 'Attack chain' } | Group-Object Family).Count
+    # v2.64: escalation to LIKELY needs >=3 distinct weight-2 families when nothing weight-3+
     # exists - two weak weight-2s (stored WiFi + a posture gap) must not declare compromise
     if ($rank -eq 2 -and $distinctStrong -ge 3) { $rank = 3 }
     if ($rank -eq 0) {
@@ -15979,9 +16071,8 @@ function Get-TriageLeads {
         function ConvertTo-SafeDbl { param([string]$Value, [double]$Default = 0) if ([string]::IsNullOrWhiteSpace($Value)) { return $Default }; try { return [double]$Value } catch { return $Default } }
     }
     $hayRows = @(Import-CaseCsv 'hayabusa_timeline.csv')
-    if (Get-Command Remove-SigmaDuplicateEvents -ErrorAction SilentlyContinue) {
-        $hayRows = @(Remove-SigmaDuplicateEvents $hayRows | Where-Object { -not (Test-SigmaSelfNoise $_) })
-    }
+    # Batch 4: direct calls (was Get-Command-guarded) so a missing helper fails loudly.
+    $hayRows = @(Remove-SigmaDuplicateEvents $hayRows | Where-Object { -not (Test-SigmaSelfNoise $_) })
     $pubConns = @(Import-CaseCsv 'flash_public_connections.csv')
     # corroboration categories per entity path - the same map the render resolves for its chips
     $catCnt = @{}
@@ -16402,17 +16493,19 @@ function New-FindingsJson {
             signals = @($v.Signals)
             caveats = @($v.Caveats)
         }
+        $pctUnw = $v.CoveragePercentUnadjusted
+        if ([int]$v.CoverageSourcesTotal -gt 0) { $pctUnw = [int][Math]::Round(100.0 * [int]$v.CoverageSourcesCollected / [int]$v.CoverageSourcesTotal) }
         $out.coverage = [ordered]@{
             sources_collected = [int]$v.CoverageSourcesCollected
             sources_total = [int]$v.CoverageSourcesTotal
             percent_weighted = $v.ConfidencePercent
-            percent_unweighted = $v.CoveragePercentUnadjusted
+            percent_unweighted = $pctUnw
             missing = @($v.Coverage | Where-Object { -not $_.Collected })
         }
     }
     $leads = @(Import-CaseCsv 'leads')
     if ($leads.Count -gt 0) { $out.leads = @($leads | Select-Object -First 50) }
-    ($out | ConvertTo-Json -Depth 6) -replace '\r\n', "`n" | Set-Content -LiteralPath (Join-Path $CaseDir 'ophira_findings.json') -Encoding UTF8
+    [IO.File]::WriteAllText((Join-Path $CaseDir 'ophira_findings.json'), (($out | ConvertTo-Json -Depth 6) -replace '\r\n', "`n"), (New-Object System.Text.UTF8Encoding($false)))
 }
 
 function New-SigmaBaseline {
@@ -16593,7 +16686,7 @@ function Invoke-RegenerateOutputs {
     & $rgStep 'verdict' 'Get-CompromiseVerdict' {
         $script:Verdict = Get-CompromiseVerdict
         if ($script:Verdict) {
-            $script:Verdict | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $CaseDir 'verdict.json') -Encoding UTF8
+            [IO.File]::WriteAllText((Join-Path $CaseDir 'verdict.json'), ($script:Verdict | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
             if ($Case) {
                 $Case | Add-Member -NotePropertyName Verdict -NotePropertyValue ([pscustomobject]@{
                     Level = $script:Verdict.Level
@@ -16792,7 +16885,7 @@ function New-CaseManifest {
     foreach ($l in $HeaderLines) { $manifest += $l }
     $manifest += ""
     try {
-        $selfHash = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash
+        $selfHash = Get-Sha256Hex -LiteralPath $PSCommandPath
         $manifest += "SCRIPT: Ophira v$ScriptVersion  SHA256: $selfHash"
     } catch { $manifest += "SCRIPT: Ophira v$ScriptVersion  (self-hash unavailable)" }
     $tDirM = Get-ToolsDir
@@ -16802,7 +16895,7 @@ function New-CaseManifest {
             $manifest += "TOOLS AVAILABLE:"
             foreach ($exe in $toolExes) {
                 $th = ''
-                try { $th = (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash.Substring(0, 16) } catch { }
+                try { $th = (Get-Sha256Hex -LiteralPath $exe.FullName).Substring(0, 16) } catch { }
                 $manifest += "  $($exe.Name)  [$th...]"
             }
         }
@@ -16812,7 +16905,7 @@ function New-CaseManifest {
     $files = Get-ChildItem -LiteralPath $ForDir -Recurse -File | Where-Object { $_.Name -ne 'manifest.txt' -and $_.Name -notmatch '\.zip$' }
     foreach ($f in ($files | Sort-Object FullName)) {
         $h = ''
-        try { $h = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash } catch { $h = 'HASH-ERROR' }
+        try { $h = Get-Sha256Hex -LiteralPath $f.FullName } catch { $h = 'HASH-ERROR' }
         $rel = $f.FullName.Substring($ForDir.Length + 1)
         $manifest += "{0,-70} {1,12} {2}" -f $rel, $f.Length, $h
     }
@@ -16851,11 +16944,11 @@ function New-Package {
         $case | Add-Member -NotePropertyName ModuleTimings -NotePropertyValue $script:ModuleTimings -Force
         $case | Add-Member -NotePropertyName ModuleSecondsTotal -NotePropertyValue ([math]::Round((($script:ModuleTimings | Measure-Object Seconds -Sum).Sum), 1)) -Force
     }
-    $case | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $CaseDir 'case.json') -Encoding UTF8
+    [IO.File]::WriteAllText((Join-Path $CaseDir 'case.json'), ($case | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
 
     try { Invoke-DeltaCompare -Path $DeltaPath } catch { Write-CaseLog "    delta failed: $($_.Exception.Message)" 'DarkYellow' }
     Invoke-RegenerateOutputs -Case $case
-    if ($script:Verdict) { $case | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $CaseDir 'case.json') -Encoding UTF8 }
+    if ($script:Verdict) { [IO.File]::WriteAllText((Join-Path $CaseDir 'case.json'), ($case | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false))) }
 
     $manifest = @()
     $manifest += "Ophira v$ScriptVersion evidence manifest + chain of custody"
@@ -16879,13 +16972,13 @@ function New-Package {
 
     $zipHash = ''
     if ($zipped -and (Test-Path $zipPath)) {
-        $zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash
+        $zipHash = Get-Sha256Hex -LiteralPath $zipPath
         Add-Content -LiteralPath (Join-Path $CaseDir 'manifest.txt') -Encoding UTF8 -Value ""
         Add-Content -LiteralPath (Join-Path $CaseDir 'manifest.txt') -Encoding UTF8 -Value "PACKAGE SHA256 ($([IO.Path]::GetFileName($zipPath))): $zipHash"
     }
     if (Test-Path $MemDir) {
         Get-ChildItem -LiteralPath $MemDir -Recurse -File | ForEach-Object {
-            $h = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+            $h = Get-Sha256Hex -LiteralPath $_.FullName
             Add-Content -LiteralPath (Join-Path $CaseDir 'manifest.txt') -Encoding UTF8 -Value "MEMORY SHA256 ($($_.Name)): $h"
         }
     }
@@ -17221,12 +17314,13 @@ function Open-CaseSession {
     $tmp = $null
     $caseDirP = $Path
     if ((Test-Path -LiteralPath $Path -PathType Leaf) -and $Path -match '\.zip$') {
-        $tmp = Join-Path ([IO.Path]::GetTempPath()) ("ophira_open_" + (Get-Date -Format 'HHmmss'))
-        if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+        $tmp = Join-Path ([IO.Path]::GetTempPath()) ("ophira_open_" + (Get-Date -Format 'HHmmss') + "_" + $PID + "_" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+        if ($null -eq $script:OpenCaseTmpDirs) { $script:OpenCaseTmpDirs = New-Object System.Collections.Generic.List[string] }
+        $null = $script:OpenCaseTmpDirs.Add($tmp)
         try {
             Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
             [IO.Compression.ZipFile]::ExtractToDirectory($Path, $tmp)
-        } catch { Write-Host "  cannot extract zip: $($_.Exception.Message)" -ForegroundColor Red; return $null }
+        } catch { Write-Host "  cannot extract zip: $($_.Exception.Message)" -ForegroundColor Red; if ($tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue; $null = $script:OpenCaseTmpDirs.Remove($tmp) }; return $null }
         $caseDirP = $tmp
     }
     $meta = $null
@@ -17278,6 +17372,16 @@ function Open-CaseSession {
     $script:StartTime = $st
     $script:OpenCaseTmp = $tmp
     return $meta
+}
+function Clear-OpenCaseTemp {
+    # Removes every temp case extracted by Open-CaseSession (finally block at mode dispatch).
+    if ($script:OpenCaseTmpDirs) {
+        foreach ($d in $script:OpenCaseTmpDirs.ToArray()) {
+            if ($d -and (Test-Path -LiteralPath $d)) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+        $script:OpenCaseTmpDirs.Clear()
+    }
+    $script:OpenCaseTmp = $null
 }
 
 function Invoke-ShareMode {
@@ -17397,10 +17501,20 @@ function New-RedactedCopy {
     foreach ($m2 in [regex]::Matches($html, '\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b')) { $null = & $addTok 'MAC' $m2.Value }
     foreach ($m2 in [regex]::Matches($html, '(?i)\b[a-z0-9][a-z0-9-]{1,31}\.(?:local|lan|internal|corp|localdomain)\b')) { $null = & $addTok 'HOST' $m2.Value }
     if ($tokens.Count -eq 0) { Write-CaseLog '    redact: nothing to redact found (report left as-is)' 'DarkYellow'; return }
+    # Replace to collision-proof placeholders first, then placeholders -> tokens: sequential
+    # token text (HOST-1) must never be re-matched by a later original, and the boundary
+    # lookarounds stop 'admin' rewriting 'Administrator' or 'DC1' rewriting 'DC10'.
+    $ph = @{}
+    $phIdx = 0
     foreach ($orig in @($tokens.Keys | Sort-Object -Property @{Expression = { $_.Length }; Descending = $true })) {
+        if ($orig -match '[\x01\x02]') { continue }
+        $phIdx++
+        $marker = [string][char]1 + $phIdx + [string][char]1
+        $ph[$marker] = $tokens[$orig]
         # case-insensitive: evidence stores 'jsmith', 'JSMITH', 'JsMith' for the same identity
-        $html = [regex]::Replace($html, [regex]::Escape($orig), $tokens[$orig], [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+        $html = [regex]::Replace($html, '(?<![\w-])' + [regex]::Escape($orig) + '(?![\w-])', $marker, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
     }
+    foreach ($k in @($ph.Keys)) { $html = $html.Replace($k, $ph[$k]) }
     $html = $html -replace '(?i)(<body[^>]*>)', '$1<div style="border:1px dashed #e0af68;padding:8px 12px;margin:10px 20px;font-size:12px"><b>REDACTED COPY</b> - hostnames, usernames, internal IPs and MACs are tokenized (HOST-N/USER-N/IP-INT-N/MAC-N). Public/attacker indicators are unmodified. The original-to-token map stays with the analyst (redact_map.csv).</div>'
     [IO.File]::WriteAllText((Join-Path $CaseDir 'report_redacted.html'), $html, (New-Object System.Text.UTF8Encoding($false)))
     $map.ToArray() | Export-Csv -LiteralPath (Join-Path $CaseDir 'redact_map.csv') -NoTypeInformation -Encoding UTF8
@@ -17450,7 +17564,7 @@ function Get-ManifestDrift {
                 $zp = Join-Path $BaseDir $mz.Groups[1].Value
                 if (Test-Path -LiteralPath $zp) {
                     $zh = ''
-                    try { $zh = (Get-FileHash -LiteralPath $zp -Algorithm SHA256).Hash } catch { }
+                    try { $zh = Get-Sha256Hex -LiteralPath $zp } catch { }
                     $res.ZipOk = ($zh -eq $mz.Groups[2].Value.ToUpper())
                     $res.ZipDetail = if ($res.ZipOk) { "$($mz.Groups[1].Value) hash matches the manifest" } else { "$($mz.Groups[1].Value) hash does NOT match the manifest" }
                 } else {
@@ -17475,7 +17589,7 @@ function Get-ManifestDrift {
                 $status = 'changed'; $detail = "size $($fi.Length) != manifest $size"; $res.Changed++
             } else {
                 $h = ''
-                try { $h = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash } catch { $status = 'changed'; $detail = 'hash error'; $res.Changed++ }
+                try { $h = Get-Sha256Hex -LiteralPath $p } catch { $status = 'changed'; $detail = 'hash error'; $res.Changed++ }
                 if ($status -eq 'ok' -and $h -ne $hash) { $status = 'changed'; $detail = 'SHA256 mismatch'; $res.Changed++ }
             }
             if ($status -eq 'ok') { $res.Ok++ }
@@ -17706,7 +17820,7 @@ function Invoke-ParseMode {
     Invoke-RegenerateOutputs -Case $meta
     try {
         $meta | Add-Member -NotePropertyName AnalystParsedUTC -NotePropertyValue ((Get-Date).ToUniversalTime().ToString('o')) -Force
-        $meta | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $cj -Encoding UTF8
+        [IO.File]::WriteAllText($cj, ($meta | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
     } catch { }
 
     if ($Redact) { New-RedactedCopy -CaseDir (Split-Path -Parent $script:CsvDir) }
@@ -17744,7 +17858,7 @@ function Invoke-ParseMode {
             New-CaseManifest -ForDir $caseDirP -HeaderLines $mfHdr
             $items = Get-ChildItem -LiteralPath $caseDirP | Where-Object { $_.Name -ne 'memory' } | ForEach-Object { $_.FullName }
             Compress-Archive -Path $items -DestinationPath $Path -CompressionLevel Fastest -Force
-            $rpZipHash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+            $rpZipHash = Get-Sha256Hex -LiteralPath $Path
             Add-Content -LiteralPath $mfPath -Encoding UTF8 -Value ""
             Add-Content -LiteralPath $mfPath -Encoding UTF8 -Value "PACKAGE SHA256 ($([IO.Path]::GetFileName($Path))): $rpZipHash"
             Write-Host "Repacked: $Path" -ForegroundColor Green
@@ -18732,7 +18846,7 @@ function Invoke-FocusCore {
         # v2.82: per-group hash rides the JSON so the main-report embed can render each path's
         # OWN hash (it used to print Hashes[0] on every row)
         EntityGroups = @($groups.ToArray())
-    } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $focusDir 'focus_terms.json') -Encoding UTF8
+    } | ConvertTo-Json -Depth 5 | ForEach-Object { [IO.File]::WriteAllText((Join-Path $focusDir 'focus_terms.json'), $_, (New-Object System.Text.UTF8Encoding($false))) }
 
     # ---- standalone dossier ------------------------------------------------
     $esc = { param($s) ("$s" -replace '&', '&amp;' -replace '<', '&lt;' -replace '>', '&gt;' -replace '"', '&quot;') }
@@ -19124,7 +19238,7 @@ function Invoke-FocusCore {
         [void]$h.AppendLine($focusJs)
         [void]$h.AppendLine("<div id='copied'></div>")
         [void]$h.AppendLine("</body></html>")
-        Set-Content -LiteralPath (Join-Path $focusDir 'focus_report.html') -Value $h.ToString() -Encoding UTF8
+        [IO.File]::WriteAllText((Join-Path $focusDir 'focus_report.html'), $h.ToString(), (New-Object System.Text.UTF8Encoding($false)))
     }
 
     # ---- v2.49 R3: uncapped DOT export for chains bigger than the SVG caps ----
@@ -19232,7 +19346,7 @@ function Invoke-FocusCore {
         GraphSvg = $svg
         Instances = $detailInstances
         CorrNotes = $corrNotes.ToArray()
-    } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $focusDir 'focus_instances_detail.json') -Encoding UTF8
+    } | ConvertTo-Json -Depth 6 | ForEach-Object { [IO.File]::WriteAllText((Join-Path $focusDir 'focus_instances_detail.json'), $_, (New-Object System.Text.UTF8Encoding($false))) }
 
     # ---- console summary --------------------------------------------------
     Write-Host ""
@@ -19908,6 +20022,7 @@ if ($bareLaunch -and [Environment]::UserInteractive) {
                 $script:ExtraRelaunchArgs += @('-Mode', 'Collect')
                 break
             }
+            try {
             switch ($chosenTask) {
                 'Deploy' { Invoke-DeployWizard }
                 'Analyze' { Invoke-AnalyzeWizard }
@@ -19930,6 +20045,7 @@ if ($bareLaunch -and [Environment]::UserInteractive) {
                 'Links' { Show-ToolLinks }
                 'Help' { Show-ScriptHelp }
             }
+            } finally { Clear-OpenCaseTemp }
             Write-Host ""
             Write-Host "Press any key to return to the menu..." -ForegroundColor DarkGray
             try { $null = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown') } catch { }
@@ -19938,6 +20054,7 @@ if ($bareLaunch -and [Environment]::UserInteractive) {
 }
 
 if ($Mode -ne 'Collect') {
+    try {
     switch ($Mode) {
         'Links' { Show-ToolLinks }
         'Setup' { Invoke-SetupMode -Wanted $SetupTools }
@@ -19962,6 +20079,7 @@ if ($Mode -ne 'Collect') {
         'Verify' { Invoke-VerifyMode -Path $VerifyPath | Out-Null }
         'Canary' { Invoke-CanaryMode -KeepLogging:$KeepLogging -Target $CanaryTarget -TargetUser $CanaryTargetUser | Out-Null }
     }
+    } finally { Clear-OpenCaseTemp }
     # v2.51: opt-in verdict exit codes (-ExitVerdict): Parse/Collect regenerate the verdict in-session
     if ($ExitVerdict -and $script:Verdict) {
         $rank = 0

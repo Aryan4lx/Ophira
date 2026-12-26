@@ -1,4 +1,4 @@
-# test_v281a.ps1 - v2.81 T1: R36 Levenshtein masquerade hunt rule
+﻿# test_v281a.ps1 - v2.81 T1: R36 Levenshtein masquerade hunt rule
 # Part 1: Get-LevenshteinDistance unit checks (note: svchost/scvhost is an adjacent swap,
 #         classic non-Damerau DP = 2 - the plan's example value of 1 was arithmetically
 #         impossible for the DP it specifies).
@@ -21,7 +21,7 @@ $stamp = Get-Date -Format 'HHmmss'
 
 # ---- extract the real functions (house regex: lazy match to column-0 closing brace) ----
 $defs = ''
-foreach ($n in @('Get-LevenshteinDistance', 'Test-IsUserWritablePath', 'New-HuntFindings', 'Get-FindingKey', 'Get-CaseAnnotations', 'Get-CompromiseVerdict', 'Get-LvlRank', 'Get-InvariantDate', 'Get-SafeRuleKey', 'Get-SafeRuleKeyMap', 'Resolve-SafeRuleKey')) {
+foreach ($n in @('Get-LevenshteinDistance', 'Test-IsUserWritablePath', 'New-HuntFindings', 'Get-FindingKey', 'Get-CaseAnnotations', 'Get-CompromiseVerdict', 'Get-LvlRank', 'Get-InvariantDate', 'Test-SigmaSelfNoise', 'Remove-SigmaDuplicateEvents', 'Test-SigmaRoutineNoise', 'Get-SafeRuleKey', 'Get-SafeRuleKeyMap', 'Resolve-SafeRuleKey')) {
     $m = [regex]::Match($src, "(?s)function $n \{.*?\r?\n\}")
     if (-not $m.Success) { throw "extract failed: $n" }
     $defs += $m.Value + "`r`n"

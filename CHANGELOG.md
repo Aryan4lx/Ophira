@@ -1,3 +1,16 @@
+## v7.2 - reliability, safety, and report hardening
+
+Headline: same single-file toolkit, hardened where real incidents and scale exposed sharp edges - offline-safe hashing, honest verdict inputs, injection-safe reports and deploy, and pinned test runs.
+
+- Hashing no longer depends on Get-FileHash module autoload: a pure .NET SHA-256 helper is used across manifests, case packages, Verify and fixtures; startup normalizes PSModulePath for Windows PowerShell 5.1.
+- CSV reads are memoized per case file with Save-Rows invalidation; hot Sysmon network/DNS/image and IOC-hit collectors use List[object] instead of array +=.
+- Verdict integrity: Sigma filters fail loud instead of silently skipping; escalation counts distinct evidence families (derived attack chains stay report-visible but never add escalation weight); signature lookup failure returns Unknown, not unsigned; valid-but-untrusted publishers are labeled honestly; NO-COMPANY only penalizes signatures that are neither Valid nor Unknown.
+- Coverage: percent_unweighted uses real collected/total math (distinct from weighted coverage); SMB shares/mounts and stored Credential Manager targets are reported on separate lines.
+- Client safety: Deploy rejects unsafe CaseID/SharePath values; redaction matches whole tokens and uses collision-free placeholders; case-session and fleet temp dirs are unique and cleaned in finally; embedded RULES JSON escapes U+2028/U+2029.
+- Report hardening: user/rule-derived text is escaped at Sigma/SRUM/fleet sinks; per-rule and lookup links moved out of summary elements; JSON/NDJSON/HTML outputs are written without BOM, including fleet/focus reports and vol3 quick-pass JSON.
+- Supply chain: optional Setup tool hash pins via tools\tool_pins.txt (copy tools\tool_pins.txt.sample); mismatches refuse install and every download is recorded to tools\tool_receipts.txt.
+- Tests: new suites cover SHA-256, client safety, CSV cache, verdict families, worker drift, signature/scoring honesty, supply-chain pins, report escaping/no-BOM and behavioral hostile-payload report escaping; report-region extraction is structural and the suite pins Windows PowerShell 5.1 module paths.
+
 ## v7.1 - hygiene release: version bump, gitignore
 
 Headline: the toolkit stays the same; the working tree gets clean and the release line advances.

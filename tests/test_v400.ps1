@@ -1,4 +1,4 @@
-# tests/test_v400.ps1 - v4.0 truth batch fixtures
+﻿# tests/test_v400.ps1 - v4.0 truth batch fixtures
 #   P1 BAM decoder (module 8.11): value NAME = executable, value bytes = last-exec FILETIME
 #   P2 new-service parse (module 4.5): bounded captures survive whitespace-collapsed messages
 #   P3 R37 scrub survivor honors shimcache Executed=no (no finding for never-executed paths)
@@ -18,7 +18,7 @@ function Check([string]$label, [bool]$ok) {
 }
 
 $defs = ''
-foreach ($n in @('Get-InvariantDate', 'Get-LevenshteinDistance', 'Test-IsUserWritablePath', 'Test-IsPublicIp', 'ConvertTo-HtmlEsc', 'ConvertTo-SafeInt', 'ConvertTo-SafeDbl', 'Get-KnownBadRegexes', 'Get-LvlRank', 'Get-TriageLeads', 'New-HuntFindings')) {
+foreach ($n in @('Get-InvariantDate', 'Get-LevenshteinDistance', 'Test-IsUserWritablePath', 'Test-IsPublicIp', 'ConvertTo-HtmlEsc', 'ConvertTo-SafeInt', 'ConvertTo-SafeDbl', 'Get-KnownBadRegexes', 'Get-LvlRank', 'Get-TriageLeads', 'New-HuntFindings', 'Test-SigmaSelfNoise', 'Remove-SigmaDuplicateEvents', 'Test-SigmaRoutineNoise')) {
     $m = [regex]::Match($src, "(?s)function $n \{.*?\r?\n\}")
     if (-not $m.Success) { throw "extract failed: $n" }
     $defs += $m.Value + "`r`n"
@@ -181,7 +181,7 @@ Check "P8: R37 trace mentions no-flag gate" ($src -match 'shimcache_exec\(no-fla
 Check "P8: brute filter excludes '-'/'::1'/127.0.0.1" ($src.Contains(" `$_.Name -ne '-' -and `$_.Name -ne '::1' -and `$_.Name -ne '127.0.0.1'"))
 Check "P8: anyT matches deleted columns" ($src.Contains('(?i)time|date|deleted'))
 Check "P8: recyclebin RBCmd weave present" ($src.Contains("& `$weave 'recyclebin' 1000"))
-Check "P8: version 6.3" ($src -match '\$ScriptVersion = "7\.1"')
+Check "P8: version 6.3" ($src -match '\$ScriptVersion = "7\.2"')
 
 Write-Host ''
 if ($fail -gt 0) { Write-Host "PASSED: $pass FAILED: $fail" -ForegroundColor Red; exit 1 }

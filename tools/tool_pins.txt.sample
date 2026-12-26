@@ -1,0 +1,7 @@
+# Ophira Setup tool pins - one 'name=sha256' per line.
+# name must match the catalog Name in Invoke-SetupMode (e.g. winpmem, hayabusa, sysmon).
+# When a pin exists the downloaded asset must match it or Setup refuses to install it.
+# Copy this file to tools\tool_pins.txt and fill in hashes from a trusted source.
+#
+# Example (64 hex characters, not a real hash):
+# winpmem=0000000000000000000000000000000000000000000000000000000000000000

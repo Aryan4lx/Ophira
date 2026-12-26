@@ -1,4 +1,4 @@
-# test_v270.ps1 - hunt signal honesty: "Hunt techniques (N fired)" name + deduped per-rule detail
+﻿# test_v270.ps1 - hunt signal honesty: "Hunt techniques (N fired)" name + deduped per-rule detail
 # (Release 1 task 1 of the report-accuracy plan: the old 20-technique laundry-list name and the
 # repeating raw-rule detail are replaced by distinct-rule counts, count desc then name, capped
 # at 3 with '+N more'. Weight 2 and the total-events Count contract are pinned unchanged.)
@@ -11,7 +11,7 @@ function Check([string]$label, [bool]$ok) {
     else { $script:fail++; Write-Host "  [FAIL] $label" -ForegroundColor Red }
 }
 
-foreach ($n in 'Get-FindingKey', 'Get-CaseAnnotations', 'Get-CompromiseVerdict', 'Get-LvlRank', 'Get-InvariantDate', 'Get-SafeRuleKey', 'Get-SafeRuleKeyMap', 'Resolve-SafeRuleKey') {
+foreach ($n in 'Get-FindingKey', 'Get-CaseAnnotations', 'Get-CompromiseVerdict', 'Get-LvlRank', 'Get-InvariantDate', 'Get-SafeRuleKey', 'Get-SafeRuleKeyMap', 'Resolve-SafeRuleKey', 'Test-SigmaSelfNoise', 'Remove-SigmaDuplicateEvents', 'Test-SigmaRoutineNoise') {
     $m = [regex]::Match($src, "(?s)function $n \{.*?\r?\n\}")
     if (-not $m.Success) { throw "$n extract failed" }
     Invoke-Expression $m.Value

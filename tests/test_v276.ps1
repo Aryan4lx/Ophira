@@ -20,7 +20,7 @@ function New-Csv { param($Path, [string[]]$Header, [string[]]$Lines) ($Header + 
 # PART 1 - R4 + R15 through the real function
 # ============================================================================
 $defs = ''
-foreach ($n in @('Import-CaseCsv', 'Test-IsPublicIp', 'Test-IsUserWritablePath', 'New-HuntFindings')) {
+foreach ($n in @('Import-CaseCsv', 'Test-IsPublicIp', 'Test-IsUserWritablePath', 'Get-Sha256Hex', 'New-HuntFindings')) {
     $m = [regex]::Match($src, "(?s)function $n\b.*?\r?\n\}")
     if (-not $m.Success) { throw "extract failed: $n" }
     $defs += $m.Value + "`r`n"

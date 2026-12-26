@@ -16,7 +16,7 @@ function Check([string]$label, [bool]$ok) {
 $m = [regex]::Match($src, '(?s)function Get-InvariantDate \{.*?\r?\n\}')
 if (-not $m.Success) { throw 'Get-InvariantDate extract failed' }
 Invoke-Expression $m.Value
-foreach ($n in 'Get-FindingKey', 'Get-CaseAnnotations', 'Get-CompromiseVerdict', 'Get-LvlRank') {
+foreach ($n in 'Get-FindingKey', 'Get-CaseAnnotations', 'Get-CompromiseVerdict', 'Get-LvlRank', 'Test-SigmaSelfNoise', 'Remove-SigmaDuplicateEvents', 'Test-SigmaRoutineNoise') {
     $m = [regex]::Match($src, "(?s)function $n \{.*?\r?\n\}")
     if (-not $m.Success) { throw "$n extract failed" }
     Invoke-Expression $m.Value
@@ -382,7 +382,7 @@ Check "sweep: $($runBlocks.Count) module Run blocks scanned, no bare `$LogHours 
 Check "pooled window: worker preamble seeds `$script:LogHours from the case window" ($src -match [regex]::Escape('$script:LogHours = $($LogHours)'))
 
 # ---- statics ----
-Check "escalation gate: -ge 3 with v2.64 rationale comment" ($src -match [regex]::Escape('if ($rank -eq 2 -and $distinctStrong -ge 3) { $rank = 3 }') -and $src -match '# v2\.64: escalation to LIKELY needs >=3 distinct weight-2 signals')
+Check "escalation gate: -ge 3 with v2.64 rationale comment" ($src -match [regex]::Escape('if ($rank -eq 2 -and $distinctStrong -ge 3) { $rank = 3 }') -and $src -match '# v2\.64: escalation to LIKELY needs >=3 distinct weight-2 families')
 Check "WiFi grading: stored key demoted to LOW (v2.64 rider: dead ternary collapsed)" ($src -match [regex]::Escape("Risk = 'LOW' }") -and $src -notmatch [regex]::Escape('if ($hasKey) { ''LOW'' } else { ''LOW'' }'))
 Check "credential signal input: HIGH-only filter" ($src -match [regex]::Escape('Where-Object { "$($_.Risk)" -match ''(?i)^high$'' })'))
 Check "A4 marker: dateless inactive live-catalog remnant gate present" ($src -match '# v2\.64: dateless inactive live-catalog remnant')

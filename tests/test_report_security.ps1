@@ -123,7 +123,7 @@ New-Item -ItemType Directory -Path $fleetDir -Force | Out-Null
 "Computer","RuleTitle","Level","MitreTags"
 "HOST1","Poison Rule","""><img src=x>",""
 '@ | Set-Content -LiteralPath (Join-Path $fleetDir 'fleet_hay.csv') -Encoding UTF8
-$fm = [regex]::Match($src, '(?s)\$fsb = New-Object System\.Text\.StringBuilder.*?Set-Content -LiteralPath \$fleetHtml -Encoding UTF8')
+$fm = [regex]::Match($src, '(?s)\$fsb = New-Object System\.Text\.StringBuilder.*?\[IO\.File\]::WriteAllText\(\$fleetHtml, \$fsb\.ToString\(\), \(New-Object System\.Text\.UTF8Encoding\(\$false\)\)\)')
 if (-not $fm.Success) { throw 'extract failed: fleet render block' }
 $OutFolder = $fleetDir; $fleetHtml = Join-Path $OutFolder 'fleet_report.html'
 $hayOut = Join-Path $OutFolder 'fleet_hay.csv'; $Path = Join-Path $OutFolder 'case.zip'

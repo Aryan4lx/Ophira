@@ -109,7 +109,8 @@ $mfLines.Add('')
 $mfLines.Add(('{0,-70} {1,12} SHA256' -f 'File', 'SizeBytes'))
 $root = (Get-Item -LiteralPath $Dest).FullName
 foreach ($f in (Get-ChildItem -LiteralPath $Dest -Recurse -File | Where-Object { $_.Name -ne 'manifest.txt' } | Sort-Object FullName)) {
-    $h = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash
+    $shaObj = [System.Security.Cryptography.SHA256]::Create()
+    try { $h = ([System.BitConverter]::ToString($shaObj.ComputeHash([System.IO.File]::ReadAllBytes($f.FullName))) -replace '-', '') } finally { $shaObj.Dispose() }
     $mfLines.Add(('{0,-70} {1,12} {2}' -f $f.FullName.Substring($root.Length + 1), $f.Length, $h))
 }
 [IO.File]::WriteAllLines((Join-Path $Dest 'manifest.txt'), $mfLines.ToArray(), (New-Object System.Text.UTF8Encoding($false)))

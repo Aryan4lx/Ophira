@@ -49,6 +49,7 @@ function Import-CaseCsv([string]$name) { $name = "$name" -replace '\.csv$', ''; 
 function Test-CaseCsv([string]$n) { return ($script:presentCsvs -contains $n) }
 
 # ---- M7: Get-InvariantDate ----
+Invoke-Expression (Get-Extracted 'Get-Sha256Hex')
 Invoke-Expression (Get-Extracted 'Get-InvariantDate')
 Invoke-Expression (Get-Extracted 'Convert-LocalNaiveToUtc')
 $gd = Get-InvariantDate '02/03/2026'
@@ -155,7 +156,7 @@ if (-not ($i3a -and $i3b -and $i3c)) {
     Write-Host "  [I3 debug] ForDir='$mfDir' len=$($mfDir.Length)"
     Write-Host "  [I3 debug] PSCommandPath='$PSCommandPath'"
     Get-ChildItem -LiteralPath $mfDir -Recurse -File | ForEach-Object { Write-Host "  [I3 debug] FullName='$($_.FullName)'" }
-    try { $null = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash; Write-Host '  [I3 debug] selfhash ok' } catch { Write-Host "  [I3 debug] selfhash EX: $($_.Exception.Message)" }
+    try { $null = Get-Sha256Hex -LiteralPath $PSCommandPath; Write-Host '  [I3 debug] selfhash ok' } catch { Write-Host "  [I3 debug] selfhash EX: $($_.Exception.Message)" }
     Write-Host "  [I3 debug] TEMP='$env:TEMP'"
 }
 Check "I3: manifest itself excluded from its own hash table" (@($mf | Where-Object { $_ -like '*manifest.txt*' }).Count -eq 0)

@@ -1,4 +1,4 @@
-# Test v5.8: shape-based Sigma routine-noise classifier (Test-SigmaRoutineNoise)
+﻿# Test v5.8: shape-based Sigma routine-noise classifier (Test-SigmaRoutineNoise)
 # + report/verdict wiring pins. House style: extraction + stubs + Check().
 $ErrorActionPreference = 'Stop'
 $src = Get-Content (Join-Path $PSScriptRoot '..\Ophira.ps1') -Raw
@@ -33,7 +33,7 @@ $mod = 'Posh-SSH module body ' * 60
 & $Check 'non-matching EID safe' (-not (Test-SigmaRoutineNoise (Row '4688' 'whatever')))
 
 # P4: wiring pins - all three pipelines + report transparency
-& $Check 'glance coverage folds routine' ($src.Contains("if (Get-Command Test-SigmaRoutineNoise -ErrorAction SilentlyContinue) { `$flags = @(`$flags | Where-Object { -not (Test-SigmaRoutineNoise `$_) }) }"))
+& $Check 'glance coverage folds routine' ($src.Contains('$flags = @($flags | Where-Object { -not (Test-SigmaRoutineNoise $_) })'))
 & $Check 'verdict pipeline folds routine' ($src.Contains("`$hay = @(`$hay | Where-Object { -not (Test-SigmaRoutineNoise `$_) })"))
 & $Check 'report pipeline folds routine' ($src.Contains("`$routineFolds[`$rt7] = 1 + [int]`$routineFolds[`$rt7]"))
 & $Check 'fold counted AFTER suppress.txt' ($src.IndexOf('$routineFolds = @{}') -gt $src.IndexOf('$sigmaSuppressed = @{}'))

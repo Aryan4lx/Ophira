@@ -36,6 +36,7 @@ function Get-SignatureInfo { param([string]$Path)
 }
 $script:Verbosity = 2
 
+Invoke-Expression (Get-Fn 'Get-Sha256Hex')
 Invoke-Expression (Get-Fn 'Get-InvariantDate')
 Invoke-Expression (Get-Fn 'New-HuntFindings')
 

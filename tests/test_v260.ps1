@@ -1,4 +1,4 @@
-# test_v260.ps1 - truth pack: credential signal fix, Defender weight split, parse_needed honesty
+﻿# test_v260.ps1 - truth pack: credential signal fix, Defender weight split, parse_needed honesty
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $src = Get-Content -LiteralPath (Join-Path $repo 'Ophira.ps1') -Raw
@@ -12,7 +12,7 @@ function Check([string]$label, [bool]$ok) {
 $m = [regex]::Match($src, '(?s)function Get-InvariantDate \{.*?\r?\n\}')
 if (-not $m.Success) { throw 'Get-InvariantDate extract failed' }
 Invoke-Expression $m.Value
-foreach ($n in 'Get-FindingKey', 'Get-CaseAnnotations', 'Get-CompromiseVerdict', 'Get-LvlRank') {
+foreach ($n in 'Get-FindingKey', 'Get-CaseAnnotations', 'Get-CompromiseVerdict', 'Get-LvlRank', 'Test-SigmaSelfNoise', 'Remove-SigmaDuplicateEvents', 'Test-SigmaRoutineNoise') {
     $m = [regex]::Match($src, "(?s)function $n \{.*?\r?\n\}")
     if (-not $m.Success) { throw "$n extract failed" }
     Invoke-Expression $m.Value

@@ -1,4 +1,4 @@
-# test_v261.ps1 - Assessment at a glance: negative evidence + verdict meaning + incident window
+﻿# test_v261.ps1 - Assessment at a glance: negative evidence + verdict meaning + incident window
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $src = Get-Content -LiteralPath (Join-Path $repo 'Ophira.ps1') -Raw
@@ -11,6 +11,8 @@ function Check([string]$label, [bool]$ok) {
 # ---- behavioral: Get-CleanCheckSummary against fixture CSVs ----
 $m = [regex]::Match($src, "(?s)function Get-CleanCheckSummary \{.*?\r?\n\}")
 if (-not $m.Success) { throw 'Get-CleanCheckSummary extract failed' }
+foreach ($hn in 'Test-SigmaSelfNoise', 'Remove-SigmaDuplicateEvents', 'Test-SigmaRoutineNoise') { $mh = [regex]::Match($src, "(?s)function $hn \{.*??
+\}"); if ($mh.Success) { Invoke-Expression $mh.Value } }
 Invoke-Expression $m.Value
 function Test-CaseCsv([string]$n) { return $script:existing.ContainsKey($n) }
 function Get-IocList { return $script:feed }

@@ -1,4 +1,4 @@
-# test_v268.ps1 - v2.68 robustness batch:
+﻿# test_v268.ps1 - v2.68 robustness batch:
 #   B7 CoveragePercentUnadjusted was a lie - both verdict properties read the SAME corrected
 #       value ($coverageRaw, i.e. AFTER the non-elevated -15 weight correction). Now the
 #       unadjusted property carries the pre-correction fraction (same Round/Max math, same
@@ -32,7 +32,7 @@ function Check([string]$label, [bool]$ok) {
 
 # ===================== B7: CoveragePercentUnadjusted is really unadjusted =====================
 # behavioral - Get-CompromiseVerdict driven with the test_v264 fixture harness
-foreach ($n in 'Get-FindingKey', 'Get-CaseAnnotations', 'Get-CompromiseVerdict', 'Get-LvlRank') {
+foreach ($n in 'Get-FindingKey', 'Get-CaseAnnotations', 'Get-CompromiseVerdict', 'Get-LvlRank', 'Test-SigmaSelfNoise', 'Remove-SigmaDuplicateEvents', 'Test-SigmaRoutineNoise') {
     $m = [regex]::Match($src, "(?s)function $n \{.*?\r?\n\}")
     if (-not $m.Success) { throw "$n extract failed" }
     Invoke-Expression $m.Value

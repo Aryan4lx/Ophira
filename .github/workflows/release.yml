@@ -31,6 +31,10 @@ jobs:
           foreach ($f in $files) {
             if (-not (Test-Path $f)) { throw "missing kit file: $f" }
           }
+          $pinSample = 'tools/tool_pins.txt.sample'
+          if (-not (Test-Path $pinSample)) {
+            throw "missing kit file: $pinSample"
+          }
           $ver = [regex]::Escape("Ophira v$($tag.TrimStart('v'))")
           if ((Get-Content Ophira.ps1 -Raw) -notmatch $ver) {
             throw "Ophira.ps1 version does not match tag $tag"
@@ -66,6 +70,7 @@ jobs:
           Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory "$stage/tools/endpoint" -Force |
             Out-Null
+          Copy-Item $pinSample -Destination "$stage/tools"
           foreach ($f in $files) { Copy-Item $f $stage }
           foreach ($t in $liteTools) {
             Copy-Item $t -Destination "$stage/tools/endpoint" -Recurse
@@ -82,7 +87,14 @@ jobs:
           [IO.Compression.ZipFile]::CreateFromDirectory(
             $stage, $bundleZip, $opt, $false)
           Remove-Item $stage -Recurse -Force
-          Compress-Archive -Path $files -DestinationPath $zip -Force
+          $scriptStage = Join-Path $env:TEMP 'ophira-kit-script-stage'
+          Remove-Item $scriptStage -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory "$scriptStage/tools" -Force | Out-Null
+          foreach ($f in $files) { Copy-Item $f $scriptStage }
+          Copy-Item $pinSample -Destination "$scriptStage/tools"
+          [IO.Compression.ZipFile]::CreateFromDirectory(
+            $scriptStage, $zip, $opt, $false)
+          Remove-Item $scriptStage -Recurse -Force
           $all = $files + $zip + $liteZip + $bundleZip
           $hashes = foreach ($f in $all) {
             $h = Get-FileHash $f -Algorithm SHA256

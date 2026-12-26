@@ -1,5 +1,9 @@
 # Ophira test runner - syntax gate + all fixture suites (exit 1 on any failure)
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 launched from a pwsh 7 terminal inherits PSModulePath with 7's
+# module dir first, so Microsoft.PowerShell.Utility never autoloads (Get-FileHash missing).
+# Pin the 5.1 module path for this process and every child suite it spawns.
+$env:PSModulePath = (@("$env:ProgramFiles\WindowsPowerShell\Modules", "$env:SystemRoot\system32\WindowsPowerShell\v1.0\Modules") | Where-Object { Test-Path $_ }) -join ';'
 $repoScript = Join-Path (Split-Path -Parent $PSScriptRoot) 'Ophira.ps1'
 
 # ---- syntax gate (PS 5.1 parser) ----

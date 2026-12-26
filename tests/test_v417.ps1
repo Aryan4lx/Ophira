@@ -10,6 +10,7 @@ function Get-Fn([string]$name) {
     if (-not $m.Success) { throw "function $name not found" }
     return $m.Value
 }
+Invoke-Expression (Get-Fn 'Get-Sha256Hex')
 function Check([string]$name, [bool]$ok) {
     if ($ok) { $script:pass++; Write-Host ("  PASS  {0}" -f $name) -ForegroundColor Green }
     else { $script:fail++; Write-Host ("  FAIL  {0}" -f $name) -ForegroundColor Red }
@@ -31,11 +32,11 @@ function New-ManifestFixture {
         $dir = Split-Path $p -Parent
         if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
         [IO.File]::WriteAllText($p, $files[$k], (New-Object System.Text.UTF8Encoding($false)))
-        $h = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash
+        $h = Get-Sha256Hex -LiteralPath $p
         $rows.Add(("{0,-70} {1,12} {2}" -f $k, (Get-Item -LiteralPath $p).Length, $h))
     }
     $mf = New-Object System.Collections.Generic.List[string]
-    $mf.Add('Ophira v7.1 manifest'); $mf.Add('')
+    $mf.Add('Ophira v7.2 manifest'); $mf.Add('')
     foreach ($rw in $rows) { $mf.Add($rw) }
     [IO.File]::WriteAllLines((Join-Path $d 'manifest.txt'), $mf.ToArray(), (New-Object System.Text.UTF8Encoding($false)))
     return $d
@@ -100,7 +101,7 @@ if ($hasFn) {
         $zipName = 'OPHIRA_FIXTURE-BOX_20261202_120000.zip'
         $zp = Join-Path $d $zipName
         [IO.File]::WriteAllText($zp, 'PK-fixture-zip-bytes', (New-Object System.Text.UTF8Encoding($false)))
-        $zh = (Get-FileHash -LiteralPath $zp -Algorithm SHA256).Hash
+        $zh = Get-Sha256Hex -LiteralPath $zp
         Add-Content -LiteralPath (Join-Path $d 'manifest.txt') -Encoding UTF8 -Value ""
         Add-Content -LiteralPath (Join-Path $d 'manifest.txt') -Encoding UTF8 -Value "PACKAGE SHA256 ($zipName): $zh"
         Add-Content -LiteralPath (Join-Path $d 'manifest.txt') -Encoding UTF8 -Value "MEMORY SHA256 (memory.raw): $(('A' * 64))"

@@ -37,7 +37,8 @@ Assert-Has '$elevLabel' '1d elevation label variable'
 Assert-Has '$recElev' '1d recommendation elevation variable'
 
 # 1e remote endpoint IP + VT link
-Assert-Has '$rv.Remote)</b> $(New-VtLink' '1e remote IP shown with VT link'
+Assert-Has '$(New-VtLink $rv.Remote)' '1e remote IP shown with VT link'
+Assert-Has 'Lookup: $(New-VtLink $rv.Remote)' '1e VT link moved out of summary'
 
 # 1f case-draft count
 Assert-Has '@($ft2.SourcesHit.PSObject.Properties).Count' '1f case-draft count wrapped'
